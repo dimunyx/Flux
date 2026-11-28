@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cerrno>
@@ -20,8 +21,20 @@ struct CommandResult {
   int exitCode = 0;
 };
 
+// Query commands can exit with status 1 and print nothing when they have no
+// results. That is a normal empty result, not a failure, so `allowNoMatches`
+// turns it into a successful empty output.
+inline bool isEmptyQueryResult(const CommandResult &result) {
+  return result.exitCode == 1 &&
+         std::all_of(result.output.begin(), result.output.end(),
+                     [](unsigned char character) {
+                       return std::isspace(character);
+                     });
+}
+
 inline CommandResult
-runSuccessfulCommand(const std::vector<std::string> &arguments) {
+runSuccessfulCommand(const std::vector<std::string> &arguments,
+                     bool allowNoMatches = false) {
   if (arguments.empty()) {
     throw std::invalid_argument("Cannot run an empty command");
   }
@@ -88,6 +101,11 @@ runSuccessfulCommand(const std::vector<std::string> &arguments) {
     }
   }
   result.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+  if (allowNoMatches && isEmptyQueryResult(result)) {
+    result.output.clear();
+    result.exitCode = 0;
+    return result;
+  }
   if (result.exitCode != 0) {
     while (!result.output.empty() &&
            std::isspace(static_cast<unsigned char>(result.output.back()))) {

@@ -37,7 +37,8 @@ searchDnf(std::string_view query,
   std::string packageSpec = "*" + std::string(query) + "*";
   const detail::CommandResult result = detail::runSuccessfulCommand(
       {"/usr/bin/dnf", "repoquery", "--available", "--latest-limit=1",
-       "--queryformat=%{name}|%{evr}|%{summary}", "--", packageSpec});
+       "--queryformat=%{name}|%{evr}|%{summary}", "--", packageSpec},
+      true);
   if (reportProgress) {
     reportProgress(0.55F);
   }
@@ -74,7 +75,8 @@ std::vector<Package> listDnfUpdates(
     const std::function<void(float)> &reportProgress) {
   const detail::CommandResult result = detail::runSuccessfulCommand(
       {"/usr/bin/dnf", "repoquery", "--upgrades", "--latest-limit=1",
-       "--queryformat=%{name}|%{evr}|%{summary}"});
+       "--queryformat=%{name}|%{evr}|%{summary}"},
+      true);
   std::vector<Package> packages;
   std::istringstream lines(result.output);
   std::string line;

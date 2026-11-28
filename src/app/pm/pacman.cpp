@@ -106,8 +106,23 @@ CommandResult runCommand(const std::vector<std::string>& arguments) {
   return result;
 }
 
-CommandResult runSuccessfulCommand(const std::vector<std::string>& arguments) {
+// Query commands such as `pacman -Qu` and `pacman -Ss` exit with status 1 and
+// print nothing when they have no results. That is a normal empty result, not a
+// failure, so `allowNoMatches` turns it into a successful empty output.
+bool isEmptyQueryResult(const CommandResult& result) {
+  return result.exitCode == 1 &&
+         std::all_of(result.output.begin(), result.output.end(),
+                     [](unsigned char character) { return std::isspace(character); });
+}
+
+CommandResult runSuccessfulCommand(const std::vector<std::string>& arguments,
+                                   bool allowNoMatches = false) {
   CommandResult result = runCommand(arguments);
+  if (allowNoMatches && isEmptyQueryResult(result)) {
+    result.output.clear();
+    result.exitCode = 0;
+    return result;
+  }
   if (result.exitCode != 0) {
     std::string details = result.output;
     while (!details.empty() && std::isspace(static_cast<unsigned char>(details.back()))) {
@@ -155,7 +170,7 @@ std::vector<Package> searchPacman(
   }
 
   const CommandResult result =
-      runSuccessfulCommand({"/usr/bin/pacman", "-Ss", "--", std::string(query)});
+      runSuccessfulCommand({"/usr/bin/pacman", "-Ss", "--", std::string(query)}, true);
   if (reportProgress) {
     reportProgress(0.55F);
   }
@@ -197,7 +212,8 @@ std::vector<Package> searchPacman(
 
 std::vector<Package> listPacmanUpdates(
     const std::function<void(float)>& reportProgress) {
-  const CommandResult result = runSuccessfulCommand({"/usr/bin/pacman", "-Qu"});
+  const CommandResult result =
+      runSuccessfulCommand({"/usr/bin/pacman", "-Qu"}, true);
   std::vector<Package> packages;
   std::istringstream lines(result.output);
   std::string name;

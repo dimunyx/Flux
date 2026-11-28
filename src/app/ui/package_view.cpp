@@ -273,6 +273,7 @@ struct Layout {
   Bounds searchField;
   Bounds clearQueryButton;
   Bounds searchButton;
+  Bounds reloadButton;
   Bounds progressTrack;
   Bounds resultsPanel;
   Bounds packageScrollbarTrack;
@@ -706,7 +707,7 @@ void saveSettings(const UserSettings& settings) {
 }
 
 Layout makeLayout(int width, int height, const render::Renderer& renderer,
-                  bool compactList) {
+                  bool compactList, bool showReloadButton = false) {
   const float windowWidth = std::max(0.0F, static_cast<float>(width));
   const float windowHeight = std::max(0.0F, static_cast<float>(height));
   const float textSize = static_cast<float>(renderer.fontSize());
@@ -743,8 +744,12 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
       std::min(48.0F, std::max(36.0F, searchCardHeight - 20.0F));
   const float searchButtonX =
       searchCard.x + searchCard.width - 16.0F - searchButtonWidth;
+  const float reloadButtonSize = searchButtonHeight;
+  const float reloadButtonX = searchButtonX - 8.0F - reloadButtonSize;
   const float searchFieldX = searchCard.x + 16.0F;
-  const float searchFieldWidth = std::max(0.0F, searchButtonX - 12.0F - searchFieldX);
+  const float searchFieldRight = showReloadButton ? reloadButtonX : searchButtonX;
+  const float searchFieldWidth =
+      std::max(0.0F, searchFieldRight - 12.0F - searchFieldX);
   const float searchFieldHeight = std::min(48.0F, searchCardHeight - 16.0F);
   const float searchFieldY = searchCard.y + (searchCardHeight - searchFieldHeight) / 2.0F;
   const bool showClearQueryButton = searchFieldWidth >= 96.0F;
@@ -864,6 +869,12 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
       .searchButton = {searchButtonX,
                        searchCard.y + (searchCardHeight - searchButtonHeight) / 2.0F,
                        searchButtonWidth, searchButtonHeight},
+      .reloadButton =
+          showReloadButton
+              ? Bounds{reloadButtonX,
+                       searchCard.y + (searchCardHeight - reloadButtonSize) / 2.0F,
+                       reloadButtonSize, reloadButtonSize}
+              : Bounds{0.0F, 0.0F, 0.0F, 0.0F},
       .progressTrack = {searchCard.x + 16.0F, searchCard.y + searchCard.height + 4.0F,
                         std::max(0.0F, searchCard.width - 32.0F), 6.0F},
       .resultsPanel = {margin, resultsY, std::max(0.0F, windowWidth - margin * 2.0F),
@@ -1358,6 +1369,8 @@ struct PackageView::Impl {
                 (packageManager != pm::Manager::none &&
                  (contains(layout.installedButton, cursorX, cursorY) ||
                   contains(layout.updatesButton, cursorX, cursorY))) ||
+                (view == ViewMode::updates &&
+                 contains(layout.reloadButton, cursorX, cursorY)) ||
                 (view != ViewMode::installed &&
                  contains(layout.searchButton, cursorX, cursorY)) ||
                 (view == ViewMode::packages && layout.showClearQueryButton &&
@@ -2537,8 +2550,9 @@ struct PackageView::Impl {
     cursorX = mouseX * static_cast<double>(framebufferWidth) / windowWidth;
     cursorY = mouseY * static_cast<double>(framebufferHeight) / windowHeight;
     spawnClickSparks();
-    const Layout layout = makeLayout(framebufferWidth, framebufferHeight,
-                                     renderer, settings.compactList);
+    const Layout layout =
+        makeLayout(framebufferWidth, framebufferHeight, renderer,
+                   settings.compactList, view == ViewMode::updates);
 
     if (updatesOpen) {
       if (contains(layout.cancelUpdateButton, cursorX, cursorY)) {
@@ -2792,6 +2806,13 @@ struct PackageView::Impl {
       lastCaretActivity = std::chrono::steady_clock::now();
       return;
     }
+    if (view == ViewMode::updates &&
+        contains(layout.reloadButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.reloadButton);
+      searchFocused = false;
+      startUpdateSearch();
+      return;
+    }
     if (view != ViewMode::installed &&
         contains(layout.searchButton, cursorX, cursorY)) {
       triggerButtonPress(layout.searchButton);
@@ -2990,7 +3011,7 @@ struct PackageView::Impl {
     fontSizeTransition = std::clamp(fontSizeTransition, 0.0F, 1.0F);
     if (framebufferWidth > 0 && framebufferHeight > 0) {
       updateCursor(makeLayout(framebufferWidth, framebufferHeight, renderer,
-                              settings.compactList));
+                              settings.compactList, view == ViewMode::updates));
     }
     if (settings.smoothScroll) {
       const float scrollBlend = 1.0F - std::exp(-frameDeltaSeconds * 30.0F);
@@ -4092,6 +4113,11 @@ struct PackageView::Impl {
     drawButton(rectangles, text, images, layout.settingsButton, "",
                palette.elevated, palette.outline, palette.text, "settings.svg",
                "navigation:settings");
+    if (view == ViewMode::updates) {
+      drawButton(rectangles, text, images, layout.reloadButton, "",
+                 palette.elevated, palette.outline, palette.text, "reload.svg",
+                 "updates:reload");
+    }
     if (view != ViewMode::installed) {
       drawButton(rectangles, text, images, layout.searchButton,
                  view == ViewMode::updates ? catalog.text("updates.action")
@@ -4471,7 +4497,8 @@ struct PackageView::Impl {
     }
 
     const Layout layout = makeLayout(width, height, renderer,
-                                     settings.compactList);
+                                     settings.compactList,
+                                     view == ViewMode::updates);
     cornerScale = std::clamp(static_cast<float>(height) / 560.0F, 0.35F, 1.0F);
     const Palette& palette = currentPalette();
     if (settingsOpen || settingsTransition > 0.005F) {
