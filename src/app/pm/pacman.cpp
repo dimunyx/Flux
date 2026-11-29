@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -160,6 +161,64 @@ std::unordered_set<std::string> installedPackages() {
   return names;
 }
 
+// `pacman -Sl` lists every package in the sync databases as
+// "repository name version". Installed packages that are missing from that
+// list are foreign (AUR, local builds), so they are reported as "local".
+std::unordered_map<std::string, std::string> syncRepositories() {
+  std::unordered_map<std::string, std::string> repositories;
+  CommandResult result;
+  try {
+    result = runSuccessfulCommand({"/usr/bin/pacman", "-Sl"}, true);
+  } catch (...) {
+    // The sync databases may be missing entirely; fall back to no repository
+    // information instead of failing the whole listing.
+    return repositories;
+  }
+  std::istringstream lines(result.output);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream fields(line);
+    std::string repository;
+    std::string name;
+    std::string version;
+    if (fields >> repository >> name >> version) {
+      repositories.emplace(std::move(name), std::move(repository));
+    }
+  }
+  return repositories;
+}
+
+std::string repositoryOf(const std::unordered_map<std::string, std::string>& repositories,
+                         const std::string& name) {
+  const auto found = repositories.find(name);
+  return found == repositories.end() ? std::string("local") : found->second;
+}
+
+// checkupdates refreshes the sync databases in a temporary copy, so it sees
+// updates that a plain `pacman -Qu` misses while the local databases are stale.
+// It exits with status 2 when everything is up to date.
+bool parseUpdateLines(const std::string& output, std::vector<Package>& packages) {
+  std::istringstream lines(output);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream fields(line);
+    std::string name;
+    std::string installedVersion;
+    std::string arrow;
+    std::string availableVersion;
+    if (!(fields >> name >> installedVersion >> arrow >> availableVersion) ||
+        arrow != "->") {
+      continue;
+    }
+    Package package;
+    package.name = std::move(name);
+    package.version = installedVersion + " → " + availableVersion;
+    package.installed = true;
+    packages.push_back(std::move(package));
+  }
+  return !packages.empty();
+}
+
 }  // namespace
 
 std::vector<Package> searchPacman(
@@ -197,6 +256,7 @@ std::vector<Package> searchPacman(
       if (separator == std::string::npos || separator + 1 >= repositoryAndName.size()) {
         continue;
       }
+      package.repository = repositoryAndName.substr(0, separator);
       package.name = repositoryAndName.substr(separator + 1);
       package.installed = installed.contains(package.name);
       packages.push_back(std::move(package));
@@ -212,21 +272,30 @@ std::vector<Package> searchPacman(
 
 std::vector<Package> listPacmanUpdates(
     const std::function<void(float)>& reportProgress) {
-  const CommandResult result =
-      runSuccessfulCommand({"/usr/bin/pacman", "-Qu"}, true);
   std::vector<Package> packages;
-  std::istringstream lines(result.output);
-  std::string name;
-  std::string installedVersion;
-  std::string arrow;
-  std::string availableVersion;
-  while (lines >> name >> installedVersion >> arrow >> availableVersion) {
-    if (arrow != "->") continue;
-    Package package;
-    package.name = std::move(name);
-    package.version = installedVersion + " → " + availableVersion;
-    package.installed = true;
-    packages.push_back(std::move(package));
+  bool refreshed = false;
+  if (access("/usr/bin/checkupdates", X_OK) == 0) {
+    const CommandResult result = runCommand({"/usr/bin/checkupdates"});
+    // checkupdates returns 0 when updates are available and 2 when the system
+    // is up to date; any other status means the refresh failed.
+    if (result.exitCode == 0) {
+      refreshed = parseUpdateLines(result.output, packages);
+    } else if (result.exitCode == 2) {
+      packages.clear();
+      refreshed = true;
+    }
+  }
+  if (!refreshed) {
+    const CommandResult result =
+        runSuccessfulCommand({"/usr/bin/pacman", "-Qu"}, true);
+    static_cast<void>(parseUpdateLines(result.output, packages));
+  }
+  if (!packages.empty()) {
+    const std::unordered_map<std::string, std::string> repositories =
+        syncRepositories();
+    for (Package& package : packages) {
+      package.repository = repositoryOf(repositories, package.name);
+    }
   }
   if (reportProgress) reportProgress(1.0F);
   return packages;
@@ -235,7 +304,10 @@ std::vector<Package> listPacmanUpdates(
 std::vector<Package> listPacmanInstalled(
     const std::function<void(float)>& reportProgress) {
   const CommandResult result = runSuccessfulCommand({"/usr/bin/pacman", "-Q"});
-  if (reportProgress) reportProgress(0.6F);
+  if (reportProgress) reportProgress(0.5F);
+  const std::unordered_map<std::string, std::string> repositories =
+      syncRepositories();
+  if (reportProgress) reportProgress(0.9F);
   std::vector<Package> packages;
   std::istringstream lines(result.output);
   std::string name;
@@ -244,6 +316,7 @@ std::vector<Package> listPacmanInstalled(
     Package package;
     package.name = std::move(name);
     package.version = std::move(version);
+    package.repository = repositoryOf(repositories, package.name);
     package.installed = true;
     packages.push_back(std::move(package));
   }

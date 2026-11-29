@@ -24,6 +24,7 @@
   "status.cacheCleared": "{manager} package cache cleared.",
   "status.transactionFinished": "Transaction finished; refreshing results...",
   "status.transactionFailed": "Transaction failed: {error}",
+  "status.copiedName": "Copied {package} to the clipboard.",
   "settings.error.loadFont": "Could not load saved font: {error}",
   "settings.error.fontSize": "Could not change font size: {error}",
   "settings.error.font": "Could not change font: {error}",
@@ -70,6 +71,7 @@
   "language.en": "English",
   "language.ru": "Русский",
   "language.ro": "Română",
+  "language.uk": "Українська",
   "font.systemDefault": "System default",
   "cache.confirmTitle": "Clear the entire package cache?",
   "cache.details.dnf": "Removes cached packages and repository metadata.",
@@ -95,7 +97,8 @@
   "info.description": "Description",
   "info.noDescription": "No description provided.",
   "info.installed": "Installed",
-  "info.available": "Available to install",
+  "info.available": "Available",
+  "info.repository": "Repository: {repository}",
   "info.manager": "Package manager: {manager}",
   "home.packages": "Packages",
   "home.emptyTitle": "Find your next app",
@@ -104,5 +107,7 @@
   "home.tryAnother": "Try another name or a shorter search.",
   "home.range": "Showing {first}-{last} of {total} packages · use the mouse wheel to scroll",
   "package.install": "Install",
-  "package.remove": "Remove"
+  "package.remove": "Remove",
+  "package.info": "Details",
+  "package.copyName": "Copy name"
 }

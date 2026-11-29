@@ -13,6 +13,7 @@ struct Package {
   std::string name;
   std::string version;
   std::string description;
+  std::string repository;
   bool installed = false;
 };
 

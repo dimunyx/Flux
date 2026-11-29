@@ -186,16 +186,21 @@ class JsonObjectParser {
 };
 
 std::string detectLanguage() {
-  if (const char* overrideLanguage = std::getenv("FLUX_LANG");
-      overrideLanguage != nullptr && overrideLanguage[0] != '\0') {
-    const std::string_view locale(overrideLanguage);
+  const auto match = [](std::string_view locale) -> std::string {
     if (locale.starts_with("ru") || locale.starts_with("RU")) {
       return "ru";
+    }
+    if (locale.starts_with("uk") || locale.starts_with("UK")) {
+      return "uk";
     }
     if (locale.starts_with("ro") || locale.starts_with("RO")) {
       return "ro";
     }
     return "en";
+  };
+  if (const char* overrideLanguage = std::getenv("FLUX_LANG");
+      overrideLanguage != nullptr && overrideLanguage[0] != '\0') {
+    return match(overrideLanguage);
   }
   constexpr const char* localeVariables[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
   for (const char* variable : localeVariables) {
@@ -203,14 +208,7 @@ std::string detectLanguage() {
     if (value == nullptr || value[0] == '\0') {
       continue;
     }
-    const std::string_view locale(value);
-    if (locale.starts_with("ru") || locale.starts_with("RU")) {
-      return "ru";
-    }
-    if (locale.starts_with("ro") || locale.starts_with("RO")) {
-      return "ro";
-    }
-    return "en";
+    return match(value);
   }
   return "en";
 }
@@ -243,7 +241,8 @@ Catalog Catalog::fromSystemLocale() {
 
 Catalog Catalog::fromLanguage(std::string_view language) {
   Catalog catalog;
-  if (language == "ru" || language == "ro" || language == "en") {
+  if (language == "ru" || language == "ro" || language == "uk" ||
+      language == "en") {
     catalog.language_ = language;
   } else {
     catalog.language_ = detectLanguage();

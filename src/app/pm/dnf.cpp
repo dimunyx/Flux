@@ -14,6 +14,61 @@ namespace pm {
 
 namespace {
 
+constexpr std::string_view kQuerySeparator = "|";
+
+struct QueryFields {
+  std::string name;
+  std::string version;
+  std::string description;
+  std::string repository;
+};
+
+// Splits one line of "name|evr|summary|repository" output. The repository
+// field is optional so query formats without it still parse.
+bool splitQueryLine(const std::string &line, QueryFields &fields) {
+  const std::size_t first = line.find(kQuerySeparator);
+  if (first == std::string::npos) {
+    return false;
+  }
+  const std::size_t second = line.find(kQuerySeparator, first + 1);
+  if (second == std::string::npos) {
+    return false;
+  }
+  const std::size_t third = line.find(kQuerySeparator, second + 1);
+  fields.name = line.substr(0, first);
+  fields.version = line.substr(first + 1, second - first - 1);
+  fields.description =
+      line.substr(second + 1, third == std::string::npos
+                                  ? std::string::npos
+                                  : third - second - 1);
+  fields.repository =
+      third == std::string::npos ? std::string{} : line.substr(third + 1);
+  // Packages installed from the local system have no origin repository.
+  if (fields.repository == "@System") {
+    fields.repository.clear();
+  }
+  return !fields.name.empty();
+}
+
+std::vector<Package> parseQueryOutput(const std::string &output) {
+  std::vector<Package> packages;
+  std::istringstream lines(output);
+  std::string line;
+  while (std::getline(lines, line)) {
+    QueryFields fields;
+    if (!splitQueryLine(line, fields)) {
+      continue;
+    }
+    Package package;
+    package.name = std::move(fields.name);
+    package.version = std::move(fields.version);
+    package.description = std::move(fields.description);
+    package.repository = std::move(fields.repository);
+    packages.push_back(std::move(package));
+  }
+  return packages;
+}
+
 std::unordered_set<std::string> installedPackages() {
   const detail::CommandResult result = detail::runSuccessfulCommand(
       {"/usr/bin/rpm", "-qa", "--qf", "%{NAME}\\n"});
@@ -37,61 +92,42 @@ searchDnf(std::string_view query,
   std::string packageSpec = "*" + std::string(query) + "*";
   const detail::CommandResult result = detail::runSuccessfulCommand(
       {"/usr/bin/dnf", "repoquery", "--available", "--latest-limit=1",
-       "--queryformat=%{name}|%{evr}|%{summary}", "--", packageSpec},
+       "--queryformat=%{name}|%{evr}|%{summary}|%{repoid}", "--", packageSpec},
       true);
   if (reportProgress) {
     reportProgress(0.55F);
   }
+  std::vector<Package> packages = parseQueryOutput(result.output);
   const std::unordered_set<std::string> installed = installedPackages();
   if (reportProgress) {
     reportProgress(0.9F);
   }
-
-  std::vector<Package> packages;
-  std::istringstream lines(result.output);
-  std::string line;
-  while (std::getline(lines, line)) {
-    const std::size_t first = line.find('|');
-    const std::size_t second = first == std::string::npos
-                                   ? std::string::npos
-                                   : line.find('|', first + 1);
-    if (first == std::string::npos || second == std::string::npos) {
-      continue;
-    }
-    Package package;
-    package.name = line.substr(0, first);
-    package.version = line.substr(first + 1, second - first - 1);
-    package.description = line.substr(second + 1);
-    if (package.name.empty()) {
-      continue;
-    }
+  for (Package &package : packages) {
     package.installed = installed.contains(package.name);
-    packages.push_back(std::move(package));
   }
   return packages;
 }
 
 std::vector<Package> listDnfUpdates(
     const std::function<void(float)> &reportProgress) {
-  const detail::CommandResult result = detail::runSuccessfulCommand(
-      {"/usr/bin/dnf", "repoquery", "--upgrades", "--latest-limit=1",
-       "--queryformat=%{name}|%{evr}|%{summary}"},
-      true);
-  std::vector<Package> packages;
-  std::istringstream lines(result.output);
-  std::string line;
-  while (std::getline(lines, line)) {
-    const std::size_t first = line.find('|');
-    const std::size_t second = first == std::string::npos
-                                   ? std::string::npos
-                                   : line.find('|', first + 1);
-    if (first == std::string::npos || second == std::string::npos) continue;
-    Package package;
-    package.name = line.substr(0, first);
-    package.version = line.substr(first + 1, second - first - 1);
-    package.description = line.substr(second + 1);
+  const std::vector<std::string> arguments{
+      "/usr/bin/dnf", "repoquery", "--upgrades", "--latest-limit=1",
+      "--queryformat=%{name}|%{evr}|%{summary}|%{repoid}"};
+  detail::CommandResult result;
+  try {
+    // Refresh the metadata first so freshly published updates are visible,
+    // matching what `dnf upgrade` would find.
+    std::vector<std::string> refreshed = arguments;
+    refreshed.insert(refreshed.begin() + 2, "--refresh");
+    result = detail::runSuccessfulCommand(refreshed, true);
+  } catch (...) {
+    // The metadata cache may not be writable without privileges; fall back to
+    // the cached copy instead of failing the whole update check.
+    result = detail::runSuccessfulCommand(arguments, true);
+  }
+  std::vector<Package> packages = parseQueryOutput(result.output);
+  for (Package &package : packages) {
     package.installed = true;
-    if (!package.name.empty()) packages.push_back(std::move(package));
   }
   if (reportProgress) reportProgress(1.0F);
   return packages;
@@ -99,24 +135,26 @@ std::vector<Package> listDnfUpdates(
 
 std::vector<Package> listDnfInstalled(
     const std::function<void(float)> &reportProgress) {
-  const detail::CommandResult result = detail::runSuccessfulCommand(
-      {"/usr/bin/rpm", "-qa", "--qf", "%{NAME}|%{EVR}|%{SUMMARY}\n"});
-  if (reportProgress) reportProgress(0.6F);
   std::vector<Package> packages;
-  std::istringstream lines(result.output);
-  std::string line;
-  while (std::getline(lines, line)) {
-    const std::size_t first = line.find('|');
-    const std::size_t second = first == std::string::npos
-                                   ? std::string::npos
-                                   : line.find('|', first + 1);
-    if (first == std::string::npos || second == std::string::npos) continue;
-    Package package;
-    package.name = line.substr(0, first);
-    package.version = line.substr(first + 1, second - first - 1);
-    package.description = line.substr(second + 1);
+  bool parsed = false;
+  try {
+    const detail::CommandResult result = detail::runSuccessfulCommand(
+        {"/usr/bin/dnf", "repoquery", "--installed",
+         "--queryformat=%{name}|%{evr}|%{summary}|%{from_repo}"},
+        true);
+    packages = parseQueryOutput(result.output);
+    parsed = true;
+  } catch (...) {
+    parsed = false;
+  }
+  if (!parsed) {
+    const detail::CommandResult result = detail::runSuccessfulCommand(
+        {"/usr/bin/rpm", "-qa", "--qf", "%{NAME}|%{EVR}|%{SUMMARY}\n"});
+    packages = parseQueryOutput(result.output);
+  }
+  if (reportProgress) reportProgress(0.6F);
+  for (Package &package : packages) {
     package.installed = true;
-    if (!package.name.empty()) packages.push_back(std::move(package));
   }
   std::sort(packages.begin(), packages.end(),
             [](const Package &left, const Package &right) {

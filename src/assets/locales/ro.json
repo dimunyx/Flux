@@ -24,6 +24,7 @@
   "status.cacheCleared": "Memoria cache {manager} a fost golită.",
   "status.transactionFinished": "Operația s-a încheiat; se actualizează rezultatele...",
   "status.transactionFailed": "Operația a eșuat: {error}",
+  "status.copiedName": "Numele {package} a fost copiat în clipboard.",
   "settings.error.loadFont": "Fontul salvat nu a putut fi încărcat: {error}",
   "settings.error.fontSize": "Dimensiunea fontului nu a putut fi schimbată: {error}",
   "settings.error.font": "Fontul nu a putut fi schimbat: {error}",
@@ -70,6 +71,7 @@
   "language.en": "English",
   "language.ru": "Русский",
   "language.ro": "Română",
+  "language.uk": "Українська",
   "font.systemDefault": "Font implicit al sistemului",
   "cache.confirmTitle": "Golești întregul cache de pachete?",
   "cache.details.dnf": "Elimină pachetele memorate și metadatele depozitelor.",
@@ -95,7 +97,8 @@
   "info.description": "Descriere",
   "info.noDescription": "Nu există o descriere.",
   "info.installed": "Instalat",
-  "info.available": "Disponibil pentru instalare",
+  "info.available": "Disponibil",
+  "info.repository": "Depozit: {repository}",
   "info.manager": "Manager de pachete: {manager}",
   "home.packages": "Pachete",
   "home.emptyTitle": "Găsește următoarea aplicație",
@@ -104,5 +107,7 @@
   "home.tryAnother": "Încearcă un alt nume sau o căutare mai scurtă.",
   "home.range": "Se afișează pachetele {first}–{last} din {total} · folosește rotița mouse-ului pentru derulare",
   "package.install": "Instalează",
-  "package.remove": "Elimină"
+  "package.remove": "Elimină",
+  "package.info": "Detalii",
+  "package.copyName": "Copiază numele"
 }
