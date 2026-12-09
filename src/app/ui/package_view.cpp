@@ -44,11 +44,26 @@ constexpr std::size_t kMaximumQueryBytes = 256;
 enum class ThemeMode { system, light, dark };
 enum class SettingsCategory { appearance, behavior, themes, system };
 
+std::string managerDisplayName(pm::Manager manager) {
+  switch (manager) {
+    case pm::Manager::pacman:
+      return "Pacman";
+    case pm::Manager::dnf:
+      return "DNF";
+    case pm::Manager::flatpak:
+      return "Flatpak";
+    case pm::Manager::none:
+      break;
+  }
+  return {};
+}
+
 struct UserSettings {
   int fontSize = kDefaultFontSize;
   std::string fontPath;
   std::string language = "system";
   ThemeMode themeMode = ThemeMode::system;
+  bool flatpakSource = false;
   bool compactList = false;
   bool animations = true;
   bool smoothScroll = true;
@@ -274,6 +289,9 @@ struct Layout {
   Bounds clearQueryButton;
   Bounds searchButton;
   Bounds reloadButton;
+  Bounds sourceSelector;
+  Bounds sourceSystemButton;
+  Bounds sourceFlatpakButton;
   Bounds progressTrack;
   Bounds resultsPanel;
   Bounds packageScrollbarTrack;
@@ -282,16 +300,12 @@ struct Layout {
   Bounds behaviorTab;
   Bounds themesTab;
   Bounds systemTab;
-  Bounds decreaseFontButton;
-  Bounds increaseFontButton;
+  Bounds fontSizeSlider;
+  Bounds iconSizeSlider;
+  Bounds cornerRadiusSlider;
+  Bounds borderSizeSlider;
   Bounds themeButton;
   Bounds languageButton;
-  Bounds iconSizeDecreaseButton;
-  Bounds iconSizeIncreaseButton;
-  Bounds cornerRadiusDecreaseButton;
-  Bounds cornerRadiusIncreaseButton;
-  Bounds borderDecreaseButton;
-  Bounds borderIncreaseButton;
   Bounds densityButton;
   Bounds descriptionsButton;
   Bounds restoreSearchButton;
@@ -325,7 +339,7 @@ struct Layout {
   float actionButtonX;
   float actionButtonWidth;
   float actionButtonHeight;
-  float fontSizeValueCenterX;
+  float appearanceValueCenterX;
   float firstRowY;
   float rowHeight;
   float settingsScale;
@@ -635,6 +649,8 @@ UserSettings loadSettings() {
       } else {
         settings.themeMode = ThemeMode::system;
       }
+    } else if (key == "flatpak_source") {
+      settings.flatpakSource = value == "true";
     } else if (key == "compact_list") {
       settings.compactList = value == "true";
     } else if (key == "animations") {
@@ -687,6 +703,8 @@ void saveSettings(const UserSettings& settings) {
          << "  \"font_path\": \"" << jsonEscape(settings.fontPath) << "\",\n"
          << "  \"language\": \"" << jsonEscape(settings.language) << "\",\n"
          << "  \"theme\": \"" << themeModeName(settings.themeMode) << "\",\n"
+         << "  \"flatpak_source\": "
+         << (settings.flatpakSource ? "true" : "false") << ",\n"
          << "  \"compact_list\": " << (settings.compactList ? "true" : "false") << ",\n"
          << "  \"animations\": " << (settings.animations ? "true" : "false") << ",\n"
          << "  \"smooth_scroll\": " << (settings.smoothScroll ? "true" : "false") << ",\n"
@@ -708,7 +726,8 @@ void saveSettings(const UserSettings& settings) {
 }
 
 Layout makeLayout(int width, int height, const render::Renderer& renderer,
-                  bool compactList, bool showReloadButton = false) {
+                  bool compactList, bool showReloadButton = false,
+                  bool showSourceSelector = false) {
   const float windowWidth = std::max(0.0F, static_cast<float>(width));
   const float windowHeight = std::max(0.0F, static_cast<float>(height));
   const float textSize = static_cast<float>(renderer.fontSize());
@@ -747,12 +766,34 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
       searchCard.x + searchCard.width - 16.0F - searchButtonWidth;
   const float reloadButtonSize = searchButtonHeight;
   const float reloadButtonX = searchButtonX - 8.0F - reloadButtonSize;
-  const float searchFieldX = searchCard.x + 16.0F;
   const float searchFieldRight = showReloadButton ? reloadButtonX : searchButtonX;
-  const float searchFieldWidth =
-      std::max(0.0F, searchFieldRight - 12.0F - searchFieldX);
   const float searchFieldHeight = std::min(48.0F, searchCardHeight - 16.0F);
   const float searchFieldY = searchCard.y + (searchCardHeight - searchFieldHeight) / 2.0F;
+  const float sourceLeft = searchCard.x + 16.0F;
+  const float sourceAvailable =
+      std::max(0.0F, searchFieldRight - 12.0F - sourceLeft - 140.0F);
+  const float requestedSourceWidth =
+      std::clamp(textSize * 9.5F, 150.0F, 230.0F);
+  const bool showSource =
+      showSourceSelector && sourceAvailable >= 150.0F;
+  const float sourceWidth =
+      showSource ? std::min(requestedSourceWidth, sourceAvailable) : 0.0F;
+  const float sourceInset = 3.0F;
+  const float sourceButtonWidth =
+      showSource ? (sourceWidth - sourceInset * 3.0F) * 0.5F : 0.0F;
+  const Bounds sourceSelector{sourceLeft, searchFieldY, sourceWidth,
+                              showSource ? searchFieldHeight : 0.0F};
+  const Bounds sourceSystemButton{
+      sourceLeft + sourceInset, searchFieldY + sourceInset, sourceButtonWidth,
+      showSource ? searchFieldHeight - sourceInset * 2.0F : 0.0F};
+  const Bounds sourceFlatpakButton{
+      sourceLeft + sourceInset * 2.0F + sourceButtonWidth,
+      searchFieldY + sourceInset, sourceButtonWidth,
+      showSource ? searchFieldHeight - sourceInset * 2.0F : 0.0F};
+  const float searchFieldX =
+      showSource ? sourceLeft + sourceWidth + 12.0F : sourceLeft;
+  const float searchFieldWidth =
+      std::max(0.0F, searchFieldRight - 12.0F - searchFieldX);
   const bool showClearQueryButton = searchFieldWidth >= 96.0F;
   const float queryTextWidth =
       std::max(0.0F, searchFieldWidth - (showClearQueryButton ? 64.0F : 32.0F));
@@ -784,9 +825,6 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
   const float infoX = (windowWidth - infoWidth) / 2.0F;
   const float infoY = (windowHeight - infoHeight) / 2.0F;
   const float infoCloseSize = 32.0F;
-  const float decrementSize = std::min(36.0F, std::max(24.0F, 44.0F * settingsScale));
-  const float appearanceStepSize =
-      std::min(36.0F, std::max(24.0F, 36.0F * settingsScale));
   float appearanceRow1Y = panelY + 100.0F * settingsScale;
   float appearanceRow2Y = panelY + 148.0F * settingsScale;
   float appearanceRow3Y = panelY + 196.0F * settingsScale;
@@ -827,20 +865,14 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
   const float firstSettingsTabX = panelX + 20.0F * settingsScale;
   const float scrollbarHeight =
       std::max(0.0F, windowHeight - firstRowY - bottomMargin);
-  const float decreaseX =
-      settingsWidth < 400.0F ? settingsWidth - decrementSize * 2.0F - 28.0F
-                             : settingsWidth - 228.0F;
-  const float increaseX =
-      settingsWidth < 400.0F ? settingsWidth - decrementSize - 20.0F
-                             : settingsWidth - 72.0F;
-  const float appearanceIncreaseX = settingsWidth - 56.0F;
-  const float appearanceValueWidth = std::max(48.0F, textSize * 3.6F);
-  const float appearanceDecreaseX = std::max(
-      20.0F, appearanceIncreaseX - appearanceStepSize - appearanceValueWidth - 16.0F);
-  const float valueGapStart = decreaseX + decrementSize + 8.0F;
-  const float valueGapEnd = increaseX - 8.0F;
-  const float fontSizeValueCenterX =
-      panelX + (valueGapStart + valueGapEnd) * 0.5F;
+  const float appearanceControlX =
+      panelX + settingsWidth - settingsControlWidth - 20.0F;
+  const float appearanceValueWidth = std::max(48.0F, textSize * 3.2F);
+  const float appearanceSliderWidth =
+      std::max(60.0F, settingsControlWidth - appearanceValueWidth - 12.0F);
+  const float appearanceValueCenterX =
+      appearanceControlX + appearanceSliderWidth + 6.0F +
+      appearanceValueWidth * 0.5F;
   const float confirmButtonsY =
       confirmY + confirmHeight - 18.0F - confirmButtonHeight;
   const float queryTextX = searchFieldX + 16.0F;
@@ -876,6 +908,9 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
                        searchCard.y + (searchCardHeight - reloadButtonSize) / 2.0F,
                        reloadButtonSize, reloadButtonSize}
               : Bounds{0.0F, 0.0F, 0.0F, 0.0F},
+      .sourceSelector = sourceSelector,
+      .sourceSystemButton = sourceSystemButton,
+      .sourceFlatpakButton = sourceFlatpakButton,
       .progressTrack = {searchCard.x + 16.0F, searchCard.y + searchCard.height + 4.0F,
                         std::max(0.0F, searchCard.width - 32.0F), 6.0F},
       .resultsPanel = {margin, resultsY, std::max(0.0F, windowWidth - margin * 2.0F),
@@ -898,36 +933,18 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
                                    : (settingsTabWidth + settingsTabGap) * 3.0F),
           compactSettingsTabs ? secondSettingsTabY : settingsTabY,
           settingsTabWidth, settingsTabHeight},
-      .decreaseFontButton = {panelX + std::max(20.0F, decreaseX),
-                             appearanceRow1Y,
-                             decrementSize, decrementSize},
-      .increaseFontButton = {panelX + increaseX,
-                             appearanceRow1Y,
-                             decrementSize, decrementSize},
-      .themeButton = {panelX + settingsWidth - settingsControlWidth - 20.0F,
-                      appearanceRow3Y,
+      .fontSizeSlider = {appearanceControlX, appearanceRow1Y,
+                         appearanceSliderWidth, settingsControlHeight},
+      .iconSizeSlider = {appearanceControlX, appearanceRow5Y,
+                         appearanceSliderWidth, settingsControlHeight},
+      .cornerRadiusSlider = {appearanceControlX, appearanceRow6Y,
+                             appearanceSliderWidth, settingsControlHeight},
+      .borderSizeSlider = {appearanceControlX, appearanceRow7Y,
+                           appearanceSliderWidth, settingsControlHeight},
+      .themeButton = {appearanceControlX, appearanceRow1Y,
                       settingsControlWidth, settingsControlHeight},
-      .languageButton = {panelX + settingsWidth - settingsControlWidth - 20.0F,
-                         appearanceRow4Y,
+      .languageButton = {appearanceControlX, appearanceRow4Y,
                          settingsControlWidth, settingsControlHeight},
-      .iconSizeDecreaseButton = {panelX + appearanceDecreaseX,
-                                  appearanceRow5Y, appearanceStepSize,
-                                  appearanceStepSize},
-      .iconSizeIncreaseButton = {panelX + settingsWidth - 56.0F,
-                                  appearanceRow5Y, appearanceStepSize,
-                                  appearanceStepSize},
-      .cornerRadiusDecreaseButton = {panelX + appearanceDecreaseX,
-                                     appearanceRow6Y, appearanceStepSize,
-                                     appearanceStepSize},
-      .cornerRadiusIncreaseButton = {panelX + settingsWidth - 56.0F,
-                                     appearanceRow6Y, appearanceStepSize,
-                                     appearanceStepSize},
-      .borderDecreaseButton = {panelX + appearanceDecreaseX,
-                               appearanceRow7Y, appearanceStepSize,
-                               appearanceStepSize},
-      .borderIncreaseButton = {panelX + settingsWidth - 56.0F,
-                               appearanceRow7Y, appearanceStepSize,
-                               appearanceStepSize},
       .densityButton = {panelX + settingsWidth - settingsControlWidth - 20.0F,
                         panelY + 110.0F * settingsScale + settingsContentOffset,
                         settingsControlWidth, settingsControlHeight},
@@ -1002,7 +1019,7 @@ Layout makeLayout(int width, int height, const render::Renderer& renderer,
       .actionButtonX = actionButtonX,
       .actionButtonWidth = actionButtonWidth,
       .actionButtonHeight = actionButtonHeight,
-      .fontSizeValueCenterX = fontSizeValueCenterX,
+      .appearanceValueCenterX = appearanceValueCenterX,
       .firstRowY = firstRowY,
       .rowHeight = rowHeight,
       .settingsScale = settingsScale,
@@ -1114,6 +1131,8 @@ struct PackageView::Impl {
 
   enum class ContextAction { none, details, install, remove, update, copyName };
 
+  enum class SliderKind { none, fontSize, iconSize, cornerRadius, borderSize };
+
   struct ContextMenuItem {
     std::string label;
     std::string icon;
@@ -1136,6 +1155,8 @@ struct PackageView::Impl {
   GLFWwindow* window;
   render::Renderer& renderer;
   pm::Manager packageManager;
+  bool flatpakAvailable = false;
+  bool useFlatpak = false;
   i18n::Catalog catalog;
   bool searchFocused = true;
   bool settingsOpen = false;
@@ -1154,6 +1175,8 @@ struct PackageView::Impl {
   float infoScrollOffset = 0.0F;
   bool draggingSearchSelection = false;
   bool draggingPackageScrollbar = false;
+  SliderKind activeSlider = SliderKind::none;
+  Bounds activeSliderBounds{};
   bool dropdownOpen = false;
   DropdownKind dropdownKind = DropdownKind::none;
   SettingsCategory settingsCategory = SettingsCategory::appearance;
@@ -1211,16 +1234,21 @@ struct PackageView::Impl {
   std::vector<DisappearingGlyph> disappearingGlyphs;
   std::string activeActionPackage;
   std::atomic<float> searchProgress{0.0F};
+  std::atomic<float> actionProgress{0.0F};
   std::future<std::vector<pm::Package>> searchTask;
   std::future<void> actionTask;
 
   Impl(core::Window& owner, render::Renderer& rendererRef,
-       pm::Manager selectedManager)
+       pm::Manager selectedManager, bool flatpakEnabled)
       : window(owner.nativeHandle()),
         renderer(rendererRef),
         packageManager(selectedManager),
+        flatpakAvailable(flatpakEnabled),
         catalog(i18n::Catalog::fromSystemLocale()) {
     settings = loadSettings();
+    useFlatpak = flatpakAvailable &&
+                 (packageManager == pm::Manager::none ||
+                  settings.flatpakSource);
     customThemes = loadCustomThemes();
     if (!settings.customTheme.empty() &&
         std::none_of(customThemes.begin(), customThemes.end(), [this](const CustomTheme& theme) {
@@ -1279,7 +1307,7 @@ struct PackageView::Impl {
         fontFamilies.push_back(font.family);
       }
     }
-    if (packageManager == pm::Manager::none) {
+    if (packageManager == pm::Manager::none && !useFlatpak) {
       status = catalog.text("status.unsupported");
     }
     syncQueryGlyphs();
@@ -1364,17 +1392,13 @@ struct PackageView::Impl {
           contains(layout.themesTab, cursorX, cursorY) ||
           contains(layout.systemTab, cursorX, cursorY);
       if (settingsCategory == SettingsCategory::appearance) {
-        pointer = pointer || contains(layout.decreaseFontButton, cursorX, cursorY) ||
-                  contains(layout.increaseFontButton, cursorX, cursorY) ||
+        pointer = pointer || contains(layout.fontSizeSlider, cursorX, cursorY) ||
                   contains(layout.fontFamilyButton, cursorX, cursorY) ||
                   contains(layout.fontStyleButton, cursorX, cursorY) ||
                   contains(layout.languageButton, cursorX, cursorY) ||
-                  contains(layout.iconSizeDecreaseButton, cursorX, cursorY) ||
-                  contains(layout.iconSizeIncreaseButton, cursorX, cursorY) ||
-                  contains(layout.cornerRadiusDecreaseButton, cursorX, cursorY) ||
-                  contains(layout.cornerRadiusIncreaseButton, cursorX, cursorY) ||
-                  contains(layout.borderDecreaseButton, cursorX, cursorY) ||
-                  contains(layout.borderIncreaseButton, cursorX, cursorY);
+                  contains(layout.iconSizeSlider, cursorX, cursorY) ||
+                  contains(layout.cornerRadiusSlider, cursorX, cursorY) ||
+                  contains(layout.borderSizeSlider, cursorX, cursorY);
       } else if (settingsCategory == SettingsCategory::themes) {
         pointer = pointer || contains(layout.themeButton, cursorX, cursorY);
       } else if (settingsCategory == SettingsCategory::behavior) {
@@ -1397,9 +1421,12 @@ struct PackageView::Impl {
              contains(layout.searchField, cursorX, cursorY);
       pointer = contains(layout.packagesButton, cursorX, cursorY) ||
                 contains(layout.settingsButton, cursorX, cursorY) ||
-                (packageManager != pm::Manager::none &&
+                (hasManager() &&
                  (contains(layout.installedButton, cursorX, cursorY) ||
                   contains(layout.updatesButton, cursorX, cursorY))) ||
+                (layout.sourceSelector.width > 0.0F &&
+                 (contains(layout.sourceSystemButton, cursorX, cursorY) ||
+                  contains(layout.sourceFlatpakButton, cursorX, cursorY))) ||
                 (view == ViewMode::updates &&
                  contains(layout.reloadButton, cursorX, cursorY)) ||
                 (view != ViewMode::installed &&
@@ -1411,7 +1438,7 @@ struct PackageView::Impl {
                 (layout.visibleRows > 0 &&
                  packages.size() > static_cast<std::size_t>(layout.visibleRows) &&
                  contains(scrollbarHoverBounds(layout), cursorX, cursorY));
-      if (!busy()) {
+      {
         const std::size_t first = std::min(
             static_cast<std::size_t>(std::floor(scrollPosition)), packages.size());
         const float fraction = scrollPosition - std::floor(scrollPosition);
@@ -1448,6 +1475,48 @@ struct PackageView::Impl {
                               ? textCursor
                               : pointer && pointerCursor != nullptr ? pointerCursor
                                                                     : nullptr);
+  }
+
+  pm::Manager activeManager() const {
+    return useFlatpak ? pm::Manager::flatpak : packageManager;
+  }
+
+  bool hasManager() const {
+    return activeManager() != pm::Manager::none;
+  }
+
+  void setPackageSource(bool flatpak) {
+    if (flatpak == useFlatpak) {
+      return;
+    }
+    if (flatpak && !flatpakAvailable) {
+      return;
+    }
+    if (!flatpak && packageManager == pm::Manager::none) {
+      return;
+    }
+    if (busy()) {
+      return;
+    }
+    useFlatpak = flatpak;
+    settings.flatpakSource = flatpak;
+    persistSettings();
+    contextMenu.open = false;
+    packages.clear();
+    savedPackages.clear();
+    packageAppearanceStarts.clear();
+    packageListExiting = false;
+    scrollOffset = scrollPosition = 0.0F;
+    if (view == ViewMode::installed) {
+      startInstalledSearch();
+    } else if (view == ViewMode::updates) {
+      startUpdateSearch();
+    } else if (!query.empty()) {
+      startSearch();
+    } else {
+      beginPackageListExit();
+      status = catalog.text("status.initial");
+    }
   }
 
   bool busy() const {
@@ -1754,7 +1823,7 @@ struct PackageView::Impl {
 
   static void onCharacter(GLFWwindow* window, unsigned int codepoint) {
     Impl* self = fromWindow(window);
-    if (self == nullptr || self->busy() || self->settingsOpen || self->view != ViewMode::packages || !self->searchFocused ||
+    if (self == nullptr || self->settingsOpen || self->view != ViewMode::packages || !self->searchFocused ||
         self->cacheConfirmOpen || self->packageInfoOpen ||
         self->infoTransition > 0.005F || codepoint < 32 ||
         (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint > 0x10FFFF ||
@@ -1795,6 +1864,7 @@ struct PackageView::Impl {
         self->updatesOpen = false;
       } else if (self->settingsOpen) {
         self->settingsOpen = false;
+        self->activeSlider = SliderKind::none;
       } else if (self->view != ViewMode::packages) {
         self->showPackages();
       } else if (self->searchFocused && !self->query.empty()) {
@@ -1834,7 +1904,7 @@ struct PackageView::Impl {
         return;
       }
     }
-    if (self->busy() || self->settingsOpen || !self->searchFocused) {
+    if (self->settingsOpen || !self->searchFocused) {
       return;
     }
 
@@ -1947,9 +2017,6 @@ struct PackageView::Impl {
       self->contextMenu.open = false;
       return;
     }
-    if (self->busy()) {
-      return;
-    }
     if (self->packageInfoOpen || self->infoTransition > 0.005F) {
       self->infoScrollOffset = std::max(
           0.0F, self->infoScrollOffset - static_cast<float>(yOffset) * 3.0F);
@@ -1996,10 +2063,10 @@ struct PackageView::Impl {
   }
 
   void startSearch() {
-    if (busy()) {
+    if (searchTask.valid()) {
       return;
     }
-    if (packageManager == pm::Manager::none) {
+    if (!hasManager()) {
       status = catalog.text("status.unsupported");
       return;
     }
@@ -2016,22 +2083,22 @@ struct PackageView::Impl {
     }
     beginPackageListExit();
     pendingView = ViewMode::packages;
-    const std::string managerName =
-        packageManager == pm::Manager::dnf ? "DNF" : "pacman";
+    const pm::Manager manager = activeManager();
+    const std::string managerName = managerDisplayName(manager);
     status = catalog.format("status.searching", {{"manager", managerName}});
     searchProgress.store(0.0F, std::memory_order_relaxed);
-    searchTask = std::async(std::launch::async, [searchTerm, this] {
-      return pm::searchPackages(packageManager, searchTerm, [this](float progress) {
+    searchTask = std::async(std::launch::async, [searchTerm, manager, this] {
+      return pm::searchPackages(manager, searchTerm, [this](float progress) {
         searchProgress.store(progress, std::memory_order_relaxed);
       });
     });
   }
 
   void startUpdateSearch() {
-    if (busy() || packageManager == pm::Manager::none) return;
+    if (searchTask.valid() || !hasManager()) return;
     beginPackageListExit();
     pendingView = ViewMode::updates;
-    const pm::Manager manager = packageManager;
+    const pm::Manager manager = activeManager();
     status = catalog.text("updates.searching");
     searchProgress.store(0.0F, std::memory_order_relaxed);
     searchTask = std::async(std::launch::async, [manager, this] {
@@ -2042,10 +2109,10 @@ struct PackageView::Impl {
   }
 
   void startInstalledSearch() {
-    if (busy() || packageManager == pm::Manager::none) return;
+    if (searchTask.valid() || !hasManager()) return;
     beginPackageListExit();
     pendingView = ViewMode::installed;
-    const pm::Manager manager = packageManager;
+    const pm::Manager manager = activeManager();
     status = catalog.text("installed.searching");
     searchProgress.store(0.0F, std::memory_order_relaxed);
     searchTask = std::async(std::launch::async, [manager, this] {
@@ -2056,7 +2123,7 @@ struct PackageView::Impl {
   }
 
   void showUpdates() {
-    if (busy() || packageManager == pm::Manager::none) return;
+    if (searchTask.valid() || !hasManager()) return;
     if (view == ViewMode::updates) {
       startUpdateSearch();
       return;
@@ -2072,7 +2139,7 @@ struct PackageView::Impl {
   }
 
   void showInstalled() {
-    if (busy() || packageManager == pm::Manager::none) return;
+    if (searchTask.valid() || !hasManager()) return;
     if (view == ViewMode::installed) {
       startInstalledSearch();
       return;
@@ -2171,7 +2238,7 @@ struct PackageView::Impl {
   }
 
   void openContextMenu(int framebufferWidth, int framebufferHeight) {
-    if (framebufferWidth <= 0 || framebufferHeight <= 0 || busy() ||
+    if (framebufferWidth <= 0 || framebufferHeight <= 0 ||
         settingsOpen || updatesOpen || cacheConfirmOpen || packageInfoOpen ||
         infoTransition > 0.005F || packages.empty()) {
       return;
@@ -2240,19 +2307,25 @@ struct PackageView::Impl {
   }
 
   void startAction(const pm::Package& package) {
-    if (busy() || packageManager == pm::Manager::none) {
+    const pm::Manager manager =
+        package.manager != pm::Manager::none ? package.manager
+                                             : activeManager();
+    if (busy() || manager == pm::Manager::none) {
       return;
     }
 
     const std::string packageName = package.name;
+    const std::string repository = package.repository;
     if (view == ViewMode::updates) {
       updateTask = true;
       cacheClearTask = false;
       activeActionPackage = packageName;
       status = catalog.format("status.updatingPackage", {{"package", packageName}});
-      const pm::Manager manager = packageManager;
-      actionTask = std::async(std::launch::async, [manager, packageName] {
-        pm::updatePackage(manager, packageName);
+      actionProgress.store(0.0F, std::memory_order_relaxed);
+      actionTask = std::async(std::launch::async, [manager, packageName, this] {
+        pm::updatePackage(manager, packageName, [this](float progress) {
+          actionProgress.store(progress, std::memory_order_relaxed);
+        });
       });
       return;
     }
@@ -2261,43 +2334,59 @@ struct PackageView::Impl {
     activeActionPackage = packageName;
     status = catalog.format(installed ? "status.removing" : "status.installing",
                             {{"package", packageName}});
-    const pm::Manager manager = packageManager;
-    actionTask = std::async(std::launch::async, [packageName, installed, manager] {
-      if (installed) {
-        pm::removePackage(manager, packageName);
-      } else {
-        pm::installPackage(manager, packageName);
-      }
-    });
+    actionProgress.store(0.0F, std::memory_order_relaxed);
+    actionTask = std::async(
+        std::launch::async,
+        [packageName, repository, installed, manager, this] {
+          const auto report = [this](float progress) {
+            actionProgress.store(progress, std::memory_order_relaxed);
+          };
+          if (installed) {
+            pm::removePackage(manager, packageName, report);
+          } else {
+            pm::installPackage(manager, packageName, repository, report);
+          }
+        });
   }
 
   void startCacheClear() {
-    if (busy() || packageManager == pm::Manager::none) {
+    if (busy() || !hasManager()) {
       return;
     }
     cacheClearTask = true;
     activeActionPackage.clear();
-    const pm::Manager manager = packageManager;
-    const std::string managerName =
-        manager == pm::Manager::dnf ? "DNF" : "pacman";
+    const pm::Manager manager = activeManager();
+    const std::string managerName = managerDisplayName(manager);
     status = catalog.format("status.clearingCache", {{"manager", managerName}});
-    actionTask = std::async(std::launch::async,
-                            [manager] { pm::clearPackageCache(manager); });
+    actionProgress.store(0.0F, std::memory_order_relaxed);
+    actionTask = std::async(std::launch::async, [manager, this] {
+      pm::clearPackageCache(manager, [this](float progress) {
+        actionProgress.store(progress, std::memory_order_relaxed);
+      });
+    });
   }
 
   void startSystemUpdate() {
-    if (busy() || packageManager == pm::Manager::none) {
+    if (busy() || !hasManager()) {
       return;
     }
     updateTask = true;
     cacheClearTask = false;
     activeActionPackage.clear();
-    const std::string managerName =
-        packageManager == pm::Manager::dnf ? "DNF" : "pacman";
+    const pm::Manager manager = activeManager();
+    const std::string managerName = managerDisplayName(manager);
     status = catalog.format("status.updating", {{"manager", managerName}});
-    const pm::Manager manager = packageManager;
+    const std::size_t expectedPackages = packages.size();
+    actionProgress.store(0.0F, std::memory_order_relaxed);
     actionTask = std::async(std::launch::async,
-                            [manager] { pm::updateAllPackages(manager); });
+                            [manager, expectedPackages, this] {
+      pm::updateAllPackages(
+          manager,
+          [this](float progress) {
+            actionProgress.store(progress, std::memory_order_relaxed);
+          },
+          expectedPackages);
+    });
   }
 
   void updateSearch() {
@@ -2360,7 +2449,7 @@ struct PackageView::Impl {
       actionTask.get();
       if (wasCacheClear) {
         const std::string managerName =
-            packageManager == pm::Manager::dnf ? "DNF" : "Pacman";
+            managerDisplayName(activeManager());
         status = catalog.format("status.cacheCleared", {{"manager", managerName}});
         return;
       }
@@ -2386,22 +2475,59 @@ struct PackageView::Impl {
     }
   }
 
-  void changeFontSize(int delta) {
-    const int size = std::clamp(renderer.fontSize() + delta, kMinimumFontSize,
-                                kMaximumFontSize);
-    if (size == renderer.fontSize()) {
+  static float sliderThumbSize(float height) {
+    return std::min(height * 0.5F, 18.0F);
+  }
+
+  float sliderFraction(const Bounds& bounds) const {
+    const float thumb = sliderThumbSize(bounds.height);
+    const float travel = std::max(1.0F, bounds.width - thumb);
+    const float start = bounds.x + thumb * 0.5F;
+    return std::clamp(
+        (static_cast<float>(cursorX) - start) / travel, 0.0F, 1.0F);
+  }
+
+  void applyActiveSlider() {
+    if (activeSlider == SliderKind::none) {
       return;
     }
-
-    try {
-      previousFontSize = renderer.fontSize();
-      renderer.setFontSize(size);
-      settings.fontSize = size;
-      fontSizeTransition = settings.animations ? 0.0F : 1.0F;
-      persistSettings();
-    } catch (const std::exception& error) {
-      settingsStatus = catalog.format("settings.error.fontSize",
-                                      {{"error", error.what()}});
+    // Use the bounds captured when the drag began: changing the font size
+    // resizes the value column, and re-deriving the track mid-drag would make
+    // the thumb chase its own layout.
+    const float fraction = sliderFraction(activeSliderBounds);
+    switch (activeSlider) {
+      case SliderKind::fontSize: {
+        const int size = std::clamp(
+            kMinimumFontSize +
+                static_cast<int>(std::lround(
+                    fraction * static_cast<float>(kMaximumFontSize - kMinimumFontSize))),
+            kMinimumFontSize, kMaximumFontSize);
+        if (size != renderer.fontSize()) {
+          try {
+            renderer.setFontSize(size);
+            settings.fontSize = size;
+            previousFontSize = size;
+            fontSizeTransition = 1.0F;
+          } catch (const std::exception& error) {
+            settingsStatus = catalog.format("settings.error.fontSize",
+                                            {{"error", error.what()}});
+          }
+        }
+        break;
+      }
+      case SliderKind::iconSize:
+        settings.iconScale = std::clamp(
+            std::round((0.6F + fraction * 1.2F) * 10.0F) / 10.0F, 0.6F, 1.8F);
+        break;
+      case SliderKind::cornerRadius:
+        settings.cornerRadius = std::clamp(
+            std::round(fraction * 32.0F), 0.0F, 32.0F);
+        break;
+      case SliderKind::borderSize:
+        settings.borderSize = std::clamp(
+            std::round(fraction * 60.0F) / 10.0F, 0.0F, 6.0F);
+        break;
+      case SliderKind::none: break;
     }
   }
 
@@ -2785,14 +2911,14 @@ struct PackageView::Impl {
       return;
     }
 
-    if (packageManager != pm::Manager::none &&
+    if (hasManager() &&
         contains(layout.installedButton, cursorX, cursorY)) {
       triggerButtonPress(layout.installedButton);
       showInstalled();
       return;
     }
 
-    if (packageManager != pm::Manager::none &&
+    if (hasManager() &&
         contains(layout.updatesButton, cursorX, cursorY)) {
       triggerButtonPress(layout.updatesButton);
       showUpdates();
@@ -2807,6 +2933,19 @@ struct PackageView::Impl {
       searchFocused = false;
       settingsStatus.clear();
       return;
+    }
+
+    if (!settingsOpen && layout.sourceSelector.width > 0.0F) {
+      if (contains(layout.sourceSystemButton, cursorX, cursorY)) {
+        triggerButtonPress(layout.sourceSystemButton);
+        setPackageSource(false);
+        return;
+      }
+      if (contains(layout.sourceFlatpakButton, cursorX, cursorY)) {
+        triggerButtonPress(layout.sourceFlatpakButton);
+        setPackageSource(true);
+        return;
+      }
     }
 
     if (settingsOpen) {
@@ -2866,12 +3005,22 @@ struct PackageView::Impl {
         dropdownOpen = false;
       }
       if (settingsCategory == SettingsCategory::appearance) {
-        if (contains(layout.decreaseFontButton, cursorX, cursorY)) {
-          triggerButtonPress(layout.decreaseFontButton);
-          changeFontSize(-2);
-        } else if (contains(layout.increaseFontButton, cursorX, cursorY)) {
-          triggerButtonPress(layout.increaseFontButton);
-          changeFontSize(2);
+        if (contains(layout.fontSizeSlider, cursorX, cursorY)) {
+          activeSlider = SliderKind::fontSize;
+          activeSliderBounds = layout.fontSizeSlider;
+          applyActiveSlider();
+        } else if (contains(layout.iconSizeSlider, cursorX, cursorY)) {
+          activeSlider = SliderKind::iconSize;
+          activeSliderBounds = layout.iconSizeSlider;
+          applyActiveSlider();
+        } else if (contains(layout.cornerRadiusSlider, cursorX, cursorY)) {
+          activeSlider = SliderKind::cornerRadius;
+          activeSliderBounds = layout.cornerRadiusSlider;
+          applyActiveSlider();
+        } else if (contains(layout.borderSizeSlider, cursorX, cursorY)) {
+          activeSlider = SliderKind::borderSize;
+          activeSliderBounds = layout.borderSizeSlider;
+          applyActiveSlider();
         } else if (contains(layout.fontFamilyButton, cursorX, cursorY)) {
           triggerButtonPress(layout.fontFamilyButton);
           openDropdown(DropdownKind::fontFamily);
@@ -2881,35 +3030,6 @@ struct PackageView::Impl {
         } else if (contains(layout.languageButton, cursorX, cursorY)) {
           triggerButtonPress(layout.languageButton);
           openDropdown(DropdownKind::language);
-        } else if (contains(layout.iconSizeDecreaseButton, cursorX, cursorY) ||
-                   contains(layout.iconSizeIncreaseButton, cursorX, cursorY)) {
-          const bool increase = contains(layout.iconSizeIncreaseButton,
-                                         cursorX, cursorY);
-          triggerButtonPress(increase ? layout.iconSizeIncreaseButton
-                                      : layout.iconSizeDecreaseButton);
-          settings.iconScale = std::clamp(
-              std::round((settings.iconScale + (increase ? 0.1F : -0.1F)) * 10.0F) /
-                  10.0F,
-              0.6F, 1.8F);
-          persistSettings();
-        } else if (contains(layout.cornerRadiusDecreaseButton, cursorX, cursorY) ||
-                   contains(layout.cornerRadiusIncreaseButton, cursorX, cursorY)) {
-          const bool increase = contains(layout.cornerRadiusIncreaseButton,
-                                         cursorX, cursorY);
-          triggerButtonPress(increase ? layout.cornerRadiusIncreaseButton
-                                      : layout.cornerRadiusDecreaseButton);
-          settings.cornerRadius = std::clamp(
-              settings.cornerRadius + (increase ? 2.0F : -2.0F), 0.0F, 32.0F);
-          persistSettings();
-        } else if (contains(layout.borderDecreaseButton, cursorX, cursorY) ||
-                   contains(layout.borderIncreaseButton, cursorX, cursorY)) {
-          const bool increase = contains(layout.borderIncreaseButton,
-                                         cursorX, cursorY);
-          triggerButtonPress(increase ? layout.borderIncreaseButton
-                                      : layout.borderDecreaseButton);
-          settings.borderSize = std::clamp(
-              settings.borderSize + (increase ? 0.5F : -0.5F), 0.0F, 6.0F);
-          persistSettings();
         }
       } else if (settingsCategory == SettingsCategory::themes) {
         if (contains(layout.themeButton, cursorX, cursorY)) {
@@ -2969,6 +3089,7 @@ struct PackageView::Impl {
       } else if (contains(layout.settingsHeaderCloseButton, cursorX, cursorY)) {
         triggerButtonPress(layout.settingsHeaderCloseButton);
         settingsOpen = false;
+        activeSlider = SliderKind::none;
         dropdownOpen = false;
       }
       return;
@@ -3006,7 +3127,7 @@ struct PackageView::Impl {
       else startSearch();
       return;
     }
-    if (!busy() && layout.visibleRows > 0 &&
+    if (layout.visibleRows > 0 &&
         packages.size() > static_cast<std::size_t>(layout.visibleRows) &&
         contains(scrollbarHoverBounds(layout), cursorX, cursorY)) {
       searchFocused = false;
@@ -3016,9 +3137,6 @@ struct PackageView::Impl {
     }
 
     searchFocused = false;
-    if (busy()) {
-      return;
-    }
     const float listBottom =
         layout.resultsPanel.y + layout.resultsPanel.height;
     const float cursorYFloat = static_cast<float>(cursorY);
@@ -3137,7 +3255,7 @@ struct PackageView::Impl {
     }
     if (draggingPackageScrollbar) {
       if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS &&
-          !settingsOpen && !busy()) {
+          !settingsOpen) {
         const Layout layout = makeLayout(framebufferWidth, framebufferHeight,
                                          renderer, settings.compactList);
         setScrollFromCursor(layout);
@@ -3259,6 +3377,14 @@ struct PackageView::Impl {
         glyph.entering = false;
       }
       disappearingGlyphs.clear();
+    }
+    if (activeSlider != SliderKind::none) {
+      if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
+        applyActiveSlider();
+      } else {
+        activeSlider = SliderKind::none;
+        persistSettings();
+      }
     }
     handleClick(framebufferWidth, framebufferHeight);
   }
@@ -3473,6 +3599,59 @@ struct PackageView::Impl {
                    enabled ? std::array<float, 3>{1.0F, 1.0F, 1.0F}
                            : palette.secondaryText,
                    thumbSize * 0.5F);
+  }
+
+  void drawSlider(std::vector<render::RectItem>& rectangles,
+                  const Bounds& bounds, std::string_view key, float fraction,
+                  float scale, const Palette& palette) const {
+    const std::string sliderKey(key);
+    float& hoverAmount = hoverAmounts[sliderKey];
+    const float target = contains(bounds, cursorX, cursorY) ? 1.0F : 0.0F;
+    const float blend = settings.animations
+                            ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
+                            : 1.0F;
+    hoverAmount += (target - hoverAmount) * blend;
+    if (hoverAmount < 0.004F) {
+      hoverAmount = 0.0F;
+    }
+
+    const float clamped = std::clamp(fraction, 0.0F, 1.0F);
+    const float thumb = sliderThumbSize(bounds.height);
+    const float radius = thumb * 0.5F;
+    const float trackHeight = std::max(4.0F, 6.0F * scale);
+    const float centerY = bounds.y + bounds.height * 0.5F;
+    const float travel = std::max(0.0F, bounds.width - thumb);
+    const float thumbCenter = bounds.x + radius + clamped * travel;
+    const float trackLeft = bounds.x + radius;
+    const float trackRight = bounds.x + bounds.width - radius;
+    const float trackWidth = std::max(0.0F, trackRight - trackLeft);
+    const float filledWidth =
+        std::clamp(thumbCenter - trackLeft, trackHeight, trackWidth);
+
+    addRoundedRect(rectangles,
+                   {trackLeft, centerY - trackHeight * 0.5F, trackWidth,
+                    trackHeight},
+                   palette.outline, trackHeight * 0.5F, 0.9F);
+    addRoundedRect(rectangles,
+                   {trackLeft, centerY - trackHeight * 0.5F, filledWidth,
+                    trackHeight},
+                   palette.primary, trackHeight * 0.5F);
+    if (hoverAmount > 0.0F) {
+      const float glow = thumb * 1.5F;
+      addRoundedRect(rectangles,
+                     {thumbCenter - glow * 0.5F, centerY - glow * 0.5F, glow,
+                      glow},
+                     palette.primaryContainer, glow * 0.5F,
+                     hoverAmount * 0.5F);
+    }
+    addRoundedRect(rectangles,
+                   {thumbCenter - radius, centerY - radius, thumb, thumb},
+                   palette.primary, radius);
+    addRoundedRect(rectangles,
+                   {thumbCenter - radius + 2.0F, centerY - radius + 2.0F,
+                    std::max(0.0F, thumb - 4.0F),
+                    std::max(0.0F, thumb - 4.0F)},
+                   palette.elevated, std::max(0.0F, radius - 2.0F));
   }
 
   std::vector<std::string> wrappedText(std::string_view value,
@@ -3697,29 +3876,25 @@ struct PackageView::Impl {
       if (settingsCategory == SettingsCategory::appearance) {
         addSettingLabel(catalog.text(narrowPanel ? "settings.font"
                                                  : "settings.fontSize"),
-                        layout.decreaseFontButton);
+                        layout.fontSizeSlider);
         const float fontProgress =
             settings.animations ? fontSizeTransition : 1.0F;
+        const float valueCenter = layout.appearanceValueCenterX;
+        const float fontSizeBaseline = renderer.baselineForCenter(
+            layout.fontSizeSlider.y + layout.fontSizeSlider.height * 0.5F);
         const std::string currentSize =
             std::to_string(renderer.fontSize()) + " px";
         const std::string previousSize =
             std::to_string(previousFontSize) + " px";
         if (fontProgress < 1.0F) {
           text.push_back({previousSize,
-                          layout.fontSizeValueCenterX -
-                              renderer.measureText(previousSize) * 0.5F,
-                          renderer.baselineForCenter(
-                              layout.decreaseFontButton.y +
-                              layout.decreaseFontButton.height * 0.5F) -
-                              6.0F * fontProgress * scale,
+                          valueCenter - renderer.measureText(previousSize) * 0.5F,
+                          fontSizeBaseline - 6.0F * fontProgress * scale,
                           palette.secondaryText, 1.0F - fontProgress});
         }
         text.push_back({currentSize,
-                        layout.fontSizeValueCenterX -
-                            renderer.measureText(currentSize) * 0.5F,
-                        renderer.baselineForCenter(
-                            layout.decreaseFontButton.y +
-                            layout.decreaseFontButton.height * 0.5F) +
+                        valueCenter - renderer.measureText(currentSize) * 0.5F,
+                        fontSizeBaseline +
                             6.0F * (1.0F - fontProgress) * scale,
                         palette.text, fontProgress});
         addSettingLabel(catalog.text(narrowPanel ? "settings.fontFace"
@@ -3730,11 +3905,11 @@ struct PackageView::Impl {
                         layout.fontStyleButton);
         addSettingLabel(catalog.text("settings.language"), layout.languageButton);
         addSettingLabel(catalog.text("settings.iconSize"),
-                        layout.iconSizeDecreaseButton);
+                        layout.iconSizeSlider);
         addSettingLabel(catalog.text("settings.cornerRadius"),
-                        layout.cornerRadiusDecreaseButton);
+                        layout.cornerRadiusSlider);
         addSettingLabel(catalog.text("settings.borderSize"),
-                        layout.borderDecreaseButton);
+                        layout.borderSizeSlider);
         const std::string iconSizeValue =
             std::to_string(static_cast<int>(std::round(settings.iconScale * 100.0F))) + "%";
         const std::string radiusValue =
@@ -3742,28 +3917,15 @@ struct PackageView::Impl {
         std::ostringstream borderValueStream;
         borderValueStream << std::fixed << std::setprecision(1) << settings.borderSize;
         const std::string borderValue = borderValueStream.str();
-        const float styleValueCenter =
-            (layout.iconSizeDecreaseButton.x +
-             layout.iconSizeDecreaseButton.width +
-             layout.iconSizeIncreaseButton.x) * 0.5F;
-        text.push_back({iconSizeValue,
-                        styleValueCenter - renderer.measureText(iconSizeValue) * 0.5F,
-                        renderer.baselineForCenter(
-                            layout.iconSizeDecreaseButton.y +
-                            layout.iconSizeDecreaseButton.height * 0.5F),
-                        palette.text});
-        text.push_back({radiusValue,
-                        styleValueCenter - renderer.measureText(radiusValue) * 0.5F,
-                        renderer.baselineForCenter(
-                            layout.cornerRadiusDecreaseButton.y +
-                            layout.cornerRadiusDecreaseButton.height * 0.5F),
-                        palette.text});
-        text.push_back({borderValue,
-                        styleValueCenter - renderer.measureText(borderValue) * 0.5F,
-                        renderer.baselineForCenter(
-                            layout.borderDecreaseButton.y +
-                            layout.borderDecreaseButton.height * 0.5F),
-                        palette.text});
+        const auto addSliderValue = [&](const std::string& value, const Bounds& slider) {
+          text.push_back(
+              {value, valueCenter - renderer.measureText(value) * 0.5F,
+               renderer.baselineForCenter(slider.y + slider.height * 0.5F),
+               palette.text});
+        };
+        addSliderValue(iconSizeValue, layout.iconSizeSlider);
+        addSliderValue(radiusValue, layout.cornerRadiusSlider);
+        addSliderValue(borderValue, layout.borderSizeSlider);
       } else if (settingsCategory == SettingsCategory::behavior) {
         addSettingLabel(catalog.text("settings.compactList"), layout.densityButton);
         addSettingLabel(catalog.text("settings.smoothScrolling"),
@@ -3776,29 +3938,22 @@ struct PackageView::Impl {
         addSettingLabel(catalog.text("settings.restoreSearch"),
                         layout.restoreSearchButton);
       } else if (settingsCategory == SettingsCategory::themes) {
-        const float firstRowCenterY =
-            layout.decreaseFontButton.y + layout.decreaseFontButton.height * 0.5F;
-        text.push_back({fitText(catalog.text("settings.themesDescription"),
-                                panel.width - 60.0F),
-                        panel.x + 30.0F,
-                        renderer.baselineForCenter(firstRowCenterY),
-                        palette.secondaryText});
         addSettingLabel(catalog.text("settings.theme"), layout.themeButton);
-        const float folderCenterY =
-            layout.languageButton.y + layout.languageButton.height * 0.5F;
-        const float folderBaseline = renderer.baselineForCenter(folderCenterY);
+        const float folderBaseline = renderer.baselineForCenter(
+            layout.fontFamilyButton.y + layout.fontFamilyButton.height * 0.5F);
         text.push_back({fitText(catalog.text("settings.themeFolder"),
                                 panel.width - 60.0F),
                         panel.x + 30.0F, folderBaseline,
                         palette.secondaryText});
         text.push_back({fitText("~/.config/flux/themes/", panel.width - 60.0F),
                         panel.x + 30.0F,
-                        folderBaseline +
-                            std::max(18.0F, static_cast<float>(renderer.fontSize()) * 1.3F),
+                        renderer.baselineForCenter(
+                            layout.fontStyleButton.y +
+                            layout.fontStyleButton.height * 0.5F),
                         palette.text});
       } else {
         const float firstRowCenterY =
-            layout.decreaseFontButton.y + layout.decreaseFontButton.height * 0.5F;
+            layout.fontSizeSlider.y + layout.fontSizeSlider.height * 0.5F;
         text.push_back({fitText(catalog.text("settings.systemThemeDescription"),
                                 panel.width - 60.0F),
                         panel.x + 30.0F,
@@ -3826,10 +3981,13 @@ struct PackageView::Impl {
         const std::string languageLabel =
             catalog.text("language." + settings.language) + " " + dropdownArrow;
 
-        drawButton(rectangles, text, images, layout.decreaseFontButton, "",
-                   palette.elevated, palette.outline, palette.text, "remove.svg");
-        drawButton(rectangles, text, images, layout.increaseFontButton, "",
-                   palette.elevated, palette.outline, palette.text, "add.svg");
+        const Bounds& fontSliderBounds =
+            activeSlider == SliderKind::fontSize ? activeSliderBounds
+                                                 : layout.fontSizeSlider;
+        drawSlider(rectangles, fontSliderBounds, "slider-font-size",
+                   (static_cast<float>(renderer.fontSize()) - kMinimumFontSize) /
+                       static_cast<float>(kMaximumFontSize - kMinimumFontSize),
+                   scale, palette);
         drawButton(rectangles, text, images, layout.fontFamilyButton,
                    std::move(familyLabel), palette.elevated, palette.outline,
                    palette.text);
@@ -3839,18 +3997,13 @@ struct PackageView::Impl {
         drawButton(rectangles, text, images, layout.languageButton,
                    languageLabel, palette.elevated, palette.outline,
                    palette.text);
-        drawButton(rectangles, text, images, layout.iconSizeDecreaseButton,
-                   "−", palette.elevated, palette.outline, palette.text);
-        drawButton(rectangles, text, images, layout.iconSizeIncreaseButton,
-                   "+", palette.elevated, palette.outline, palette.text);
-        drawButton(rectangles, text, images, layout.cornerRadiusDecreaseButton,
-                   "-", palette.elevated, palette.outline, palette.text);
-        drawButton(rectangles, text, images, layout.cornerRadiusIncreaseButton,
-                   "+", palette.elevated, palette.outline, palette.text);
-        drawButton(rectangles, text, images, layout.borderDecreaseButton,
-                   "-", palette.elevated, palette.outline, palette.text);
-        drawButton(rectangles, text, images, layout.borderIncreaseButton,
-                   "+", palette.elevated, palette.outline, palette.text);
+        drawSlider(rectangles, layout.iconSizeSlider, "slider-icon-size",
+                   (settings.iconScale - 0.6F) / 1.2F, scale, palette);
+        drawSlider(rectangles, layout.cornerRadiusSlider,
+                   "slider-corner-radius", settings.cornerRadius / 32.0F, scale,
+                   palette);
+        drawSlider(rectangles, layout.borderSizeSlider, "slider-border-size",
+                   settings.borderSize / 6.0F, scale, palette);
       } else if (settingsCategory == SettingsCategory::themes) {
         std::string themeLabel =
             fitText(currentThemeName(), layout.themeButton.width - 32.0F);
@@ -3997,12 +4150,15 @@ struct PackageView::Impl {
     const std::string title = fitText(catalog.text("cache.confirmTitle"), bodyWidth);
     text.push_back({title, panel.x + inset, titleBaseline, palette.text});
 
-    const std::string details = catalog.text(
-        packageManager == pm::Manager::dnf ? "cache.details.dnf"
-                                           : "cache.details.pacman");
-    const std::string location = catalog.text(
-        packageManager == pm::Manager::dnf ? "cache.location.dnf"
-                                           : "cache.location.pacman");
+    const pm::Manager active = activeManager();
+    const std::string cacheManager =
+        active == pm::Manager::dnf
+            ? "dnf"
+            : active == pm::Manager::flatpak ? "flatpak" : "pacman";
+    const std::string details =
+        catalog.text("cache.details." + cacheManager);
+    const std::string location =
+        catalog.text("cache.location." + cacheManager);
     std::vector<std::string> bodyLines = wrappedText(details, bodyWidth);
     const std::vector<std::string> locationLines = wrappedText(location, bodyWidth);
     bodyLines.insert(bodyLines.end(), locationLines.begin(), locationLines.end());
@@ -4047,8 +4203,7 @@ struct PackageView::Impl {
                    palette.surface, 22.0F);
 
     const float inset = std::min(24.0F, panel.width * 0.08F);
-    const std::string managerName =
-        packageManager == pm::Manager::dnf ? "DNF" : "pacman";
+    const std::string managerName = managerDisplayName(activeManager());
     const std::string details = catalog.format(
         "updates.description", {{"manager", managerName}});
     const auto lines = wrappedText(details, panel.width - inset * 2.0F);
@@ -4094,51 +4249,97 @@ struct PackageView::Impl {
                     panel.height - 3.0F},
                    palette.surface, 22.0F);
 
-    text.push_back({fitText(catalog.text("info.title"),
-                            panel.width - 24.0F - layout.infoDialogCloseButton.width - 32.0F),
-                    panel.x + 24.0F,
-                    panel.y + 42.0F, palette.secondaryText});
-    drawButton(rectangles, text, images, layout.infoDialogCloseButton, "",
-               palette.elevated, palette.outline, palette.text, "close.svg");
     const float contentInset = 24.0F;
     const float fontSize = static_cast<float>(renderer.fontSize());
-    const float maxVersionWidth =
+    const float maxContentWidth =
         std::max(0.0F, panel.width - contentInset * 2.0F);
-    const std::string versionText = fitText(infoPackage.version, maxVersionWidth - 24.0F);
-    const float versionBadgeHeight = std::max(28.0F, fontSize + 10.0F);
-    const float versionBadgeWidth = std::min(
-        maxVersionWidth, renderer.measureText(versionText) + 24.0F);
-    const Bounds versionBadge{panel.x + contentInset, panel.y + 94.0F,
-                              versionBadgeWidth, versionBadgeHeight};
-    addRoundedRect(rectangles, versionBadge, palette.elevated, 12.0F);
-    const float versionBaseline =
-        versionBadge.y + (versionBadge.height - fontSize) * 0.5F + fontSize * 0.8F;
-    text.push_back({versionText, versionBadge.x + 12.0F, versionBaseline,
-                    palette.secondaryText});
-    text.push_back({fitText(infoPackage.name, maxVersionWidth - 12.0F), panel.x + contentInset,
-                    panel.y + 80.0F, palette.text});
+
+    text.push_back({fitText(catalog.text("info.title"),
+                            panel.width - 24.0F -
+                                layout.infoDialogCloseButton.width - 32.0F),
+                    panel.x + contentInset,
+                    panel.y + 40.0F, palette.secondaryText});
+    drawButton(rectangles, text, images, layout.infoDialogCloseButton, "",
+               palette.elevated, palette.outline, palette.text, "close.svg");
+
+    const std::string nameText = fitText(infoPackage.name, maxContentWidth);
+    const float nameBaseline = panel.y + 78.0F;
+    text.push_back({nameText, panel.x + contentInset, nameBaseline,
+                    palette.text});
+
+    const std::string versionText =
+        infoPackage.version.empty()
+            ? std::string{}
+            : fitText(infoPackage.version,
+                      std::max(0.0F, maxContentWidth - 22.0F));
+    float metadataBaseline = nameBaseline + 46.0F;
+    if (!versionText.empty()) {
+      const float badgeHeight = std::max(26.0F, fontSize + 8.0F);
+      const float badgeWidth = std::min(
+          maxContentWidth, renderer.measureText(versionText) + 22.0F);
+      const float nameWidth = renderer.measureText(nameText);
+      const float rowRight = panel.x + panel.width - contentInset;
+      float badgeX = panel.x + contentInset;
+      float badgeY = nameBaseline + 12.0F;
+      if (panel.x + contentInset + nameWidth + 14.0F + badgeWidth <= rowRight) {
+        badgeX = panel.x + contentInset + nameWidth + 14.0F;
+        badgeY = nameBaseline - fontSize * 0.38F - badgeHeight * 0.5F;
+      }
+      const Bounds versionBadge{badgeX, badgeY, badgeWidth, badgeHeight};
+      addRoundedRect(rectangles, versionBadge, palette.primaryContainer,
+                     badgeHeight * 0.5F);
+      text.push_back(
+          {versionText, versionBadge.x + 11.0F,
+           versionBadge.y + (versionBadge.height - fontSize) * 0.5F +
+               fontSize * 0.8F,
+           palette.primary});
+      if (badgeX == panel.x + contentInset) {
+        metadataBaseline =
+            std::max(metadataBaseline, badgeY + badgeHeight + 22.0F);
+      }
+    }
+
     const std::string packageState = catalog.text(
         infoPackage.installed ? "info.installed" : "info.available");
-    text.push_back({fitText(packageState, 144.0F),
-                    panel.x + contentInset, panel.y + 154.0F,
-                    infoPackage.installed ? palette.primary : palette.secondaryText});
+    const float stateHeight = std::max(22.0F, fontSize + 4.0F);
+    const Bounds stateBadge{
+        panel.x + contentInset,
+        metadataBaseline - fontSize * 0.35F - stateHeight * 0.5F,
+        renderer.measureText(packageState) + 20.0F, stateHeight};
+    addRoundedRect(rectangles, stateBadge,
+                   infoPackage.installed ? palette.primaryContainer
+                                         : palette.elevated,
+                   stateHeight * 0.5F);
+    text.push_back({packageState, stateBadge.x + 10.0F,
+                    renderer.baselineForCenter(stateBadge.y +
+                                               stateBadge.height * 0.5F),
+                    infoPackage.installed ? palette.primary
+                                          : palette.secondaryText});
+
     const std::string managerName =
         packageManager == pm::Manager::dnf ? "DNF" : "pacman";
-    const std::string managerLabel = catalog.format(
-        "info.manager", {{"manager", managerName}});
-    text.push_back({fitText(managerLabel, panel.width - 208.0F),
-                    panel.x + contentInset + 160.0F, panel.y + 154.0F,
-                    palette.secondaryText});
+    std::string metadata =
+        catalog.format("info.manager", {{"manager", managerName}});
     if (!infoPackage.repository.empty()) {
-      const std::string repositoryLabel = catalog.format(
-          "info.repository", {{"repository", infoPackage.repository}});
-      text.push_back({fitText(repositoryLabel, maxVersionWidth),
-                      panel.x + contentInset, panel.y + 180.0F,
-                      palette.secondaryText});
+      metadata += "  \xE2\x80\xA2  " + catalog.format(
+                                            "info.repository",
+                                            {{"repository", infoPackage.repository}});
     }
-    text.push_back({fitText(catalog.text("info.description"), panel.width - 48.0F),
-                    panel.x + contentInset,
-                    panel.y + 201.0F, palette.primary});
+    const float metadataX = stateBadge.x + stateBadge.width + 12.0F;
+    text.push_back(
+        {fitText(std::move(metadata),
+                 std::max(0.0F, panel.x + panel.width - contentInset - metadataX)),
+         metadataX,
+         renderer.baselineForCenter(stateBadge.y + stateBadge.height * 0.5F),
+         palette.secondaryText});
+
+    addRoundedRect(rectangles,
+                   {panel.x + contentInset, panel.y + 170.0F,
+                    maxContentWidth, 1.0F},
+                   palette.outline, 0.5F, 0.75F);
+    text.push_back({fitText(catalog.text("info.description"), maxContentWidth),
+                    panel.x + contentInset, panel.y + 198.0F,
+                    palette.primary});
     const float lineHeight = std::max(18.0F, fontSize * 1.45F);
     const float firstDescriptionBaseline =
         layout.infoDialogContent.y + lineHeight;
@@ -4186,8 +4387,9 @@ struct PackageView::Impl {
       const std::vector<std::string> wrapped = wrappedText(
           rawLine, textWidth - (bullet ? 14.0F : 0.0F));
       for (std::size_t index = 0; index < wrapped.size(); ++index) {
-        lines.push_back({(bullet && index == 0 ? "- " : "") + wrapped[index],
-                         heading && index == 0, bullet && index == 0});
+        lines.push_back(
+            {(bullet && index == 0 ? "\xE2\x80\xA2 " : "") + wrapped[index],
+             heading && index == 0, bullet && index == 0});
       }
     }
     if (lines.empty()) {
@@ -4209,16 +4411,16 @@ struct PackageView::Impl {
         continue;
       }
       if (lines[index].heading) {
-        const float headingWidth =
-            std::min(textWidth, renderer.measureText(lines[index].text) + 16.0F);
         addRoundedRect(rectangles,
-                       {panel.x + contentInset, baseline - lineHeight + 2.0F,
-                        headingWidth, lineHeight - 2.0F},
-                       palette.primaryContainer, 8.0F, 0.65F);
+                       {panel.x + contentInset, baseline - fontSize * 0.9F,
+                        3.0F, fontSize * 0.9F},
+                       palette.primary, 1.5F, 0.8F);
       }
+      const float lineInset = lines[index].bullet
+                                  ? 36.0F
+                                  : (lines[index].heading ? 34.0F : 24.0F);
       text.push_back({std::move(lines[index].text),
-                      panel.x + (lines[index].bullet ? 36.0F : 24.0F),
-                      baseline,
+                      panel.x + lineInset, baseline,
                       lines[index].heading || lines[index].bullet
                           ? palette.primary
                           : palette.text});
@@ -4339,12 +4541,12 @@ struct PackageView::Impl {
     addRoundedRect(rectangles, layout.searchField, palette.elevated, 16.0F);
     addRoundedRect(rectangles, layout.resultsPanel, palette.surface, 24.0F);
 
-    const float logoSize = std::min(40.0F, layout.headerHeight * 0.72F);
+    const float logoSize = std::min(46.0F, layout.headerHeight * 0.82F);
     const Bounds logoSurface{layout.horizontalMargin,
                              (layout.headerHeight - logoSize) * 0.5F,
                              logoSize, logoSize};
     addRoundedRect(rectangles, logoSurface, palette.elevated, logoSize * 0.5F);
-    const float logoInset = logoSize * 0.08F;
+    const float logoInset = logoSize * 0.05F;
     images.push_back({iconPath("Flux.svg"), logoSurface.x + logoInset,
                       logoSurface.y + logoInset,
                       logoSize - logoInset * 2.0F,
@@ -4514,10 +4716,14 @@ struct PackageView::Impl {
            palette.primary});
     }
 
-    if (searchTask.valid()) {
+    const bool showActionBar = actionTask.valid() && activeActionPackage.empty();
+    if (searchTask.valid() || showActionBar) {
       addRoundedRect(rectangles, layout.progressTrack, palette.outline, 3.0F);
-      const float progress = std::clamp(
-          searchProgress.load(std::memory_order_relaxed), 0.0F, 1.0F);
+      const float progress =
+          std::clamp(searchTask.valid()
+                         ? searchProgress.load(std::memory_order_relaxed)
+                         : actionProgress.load(std::memory_order_relaxed),
+                     0.0F, 1.0F);
       addRoundedRect(rectangles,
                      {layout.progressTrack.x, layout.progressTrack.y,
                       layout.progressTrack.width * progress,
@@ -4554,24 +4760,6 @@ struct PackageView::Impl {
       const bool actionInProgress =
           actionTask.valid() && !cacheClearTask &&
           package.name == activeActionPackage;
-      if (actionInProgress) {
-        const Bounds progressTrack{rowBounds.x + 12.0F,
-                                   rowBounds.y + rowBounds.height - 7.0F,
-                                   std::max(0.0F, rowBounds.width - 24.0F), 3.0F};
-        const float segmentWidth =
-            std::min(progressTrack.width,
-                     std::max(24.0F, progressTrack.width * 0.24F));
-        const float phase =
-            settings.animations
-                ? 0.5F + 0.5F * std::sin(animationElapsed.count() * 2.4F)
-                : 0.5F;
-        addRoundedRect(packageRectangles, progressTrack, palette.outline, 2.0F);
-        addRoundedRect(
-            packageRectangles,
-            {progressTrack.x + (progressTrack.width - segmentWidth) * phase,
-             progressTrack.y, segmentWidth, progressTrack.height},
-            palette.primary, 2.0F);
-      }
 
       const Bounds helpButton{
           layout.helpButtonX,
@@ -4585,35 +4773,76 @@ struct PackageView::Impl {
       drawButton(packageRectangles, packageText, packageImages, helpButton, "",
                  palette.elevated, palette.outline, palette.text, "help.svg",
                  "package-help:" + package.name);
-      drawButton(packageRectangles, packageText, packageImages, actionButton,
-                 view == ViewMode::updates
-                     ? catalog.text("updates.packageAction")
-                     : catalog.text(installed ? "package.remove" : "package.install"),
-                 view == ViewMode::updates
-                     ? palette.primaryContainer
-                     : installed ? std::array<float, 3>{0.38F, 0.20F, 0.23F}
-                                 : palette.primaryContainer,
-                 view == ViewMode::updates
-                     ? palette.primary
-                     : installed ? std::array<float, 3>{0.64F, 0.33F, 0.38F}
-                                 : palette.primary,
-                 palette.text, {},
-                 "package-action:" + package.name);
+      if (actionInProgress) {
+        const float progress = std::clamp(
+            actionProgress.load(std::memory_order_relaxed), 0.0F, 1.0F);
+        const float radius = std::min(12.0F, actionButton.height * 0.5F);
+        addRoundedRect(packageRectangles, actionButton, palette.outline, radius);
+        addRoundedRect(packageRectangles,
+                       {actionButton.x + 1.0F, actionButton.y + 1.0F,
+                        std::max(0.0F, actionButton.width - 2.0F),
+                        std::max(0.0F, actionButton.height - 2.0F)},
+                       palette.primaryContainer,
+                       std::max(1.0F, radius - 1.0F));
+        if (progress > 0.0F) {
+          const float fillWidth =
+              std::max(2.0F, (actionButton.width - 2.0F) * progress);
+          addRoundedRect(packageRectangles,
+                         {actionButton.x + 1.0F, actionButton.y + 1.0F,
+                          fillWidth,
+                          std::max(0.0F, actionButton.height - 2.0F)},
+                         palette.primary, std::max(1.0F, radius - 1.0F));
+        }
+        const std::string percent =
+            std::to_string(static_cast<int>(std::round(progress * 100.0F))) + "%";
+        const float percentWidth = renderer.measureText(percent);
+        packageText.push_back(
+            {percent,
+             actionButton.x + (actionButton.width - percentWidth) * 0.5F,
+             renderer.baselineForCenter(actionButton.y +
+                                        actionButton.height * 0.5F),
+             progress >= 0.5F ? palette.onPrimary : palette.text});
+      } else {
+        drawButton(packageRectangles, packageText, packageImages, actionButton,
+                   view == ViewMode::updates
+                       ? catalog.text("updates.packageAction")
+                       : catalog.text(installed ? "package.remove"
+                                                : "package.install"),
+                   view == ViewMode::updates
+                       ? palette.primaryContainer
+                       : installed ? std::array<float, 3>{0.38F, 0.20F, 0.23F}
+                                   : palette.primaryContainer,
+                   view == ViewMode::updates
+                       ? palette.primary
+                       : installed ? std::array<float, 3>{0.64F, 0.33F, 0.38F}
+                                   : palette.primary,
+                   palette.text, {},
+                   "package-action:" + package.name);
+      }
 
       std::string packageLabel = package.name + "  " + package.version;
       const float textRight = layout.helpButtonX;
       const float packageTextWidth =
           std::max(0.0F, textRight - layout.rowContentX - 12.0F);
       packageLabel = fitText(std::move(packageLabel), packageTextWidth);
+      // Keep the ascent inside the row even with large fonts and the compact
+      // list layout, where a fixed fraction of the row would clip the tops.
+      const float nameBaseline =
+          rowY + std::max(static_cast<float>(renderer.fontSize()) + 4.0F,
+                          layout.rowHeight * 0.40F);
       packageText.push_back({std::move(packageLabel), layout.rowContentX,
-                             rowY + layout.rowHeight * 0.40F, palette.text});
+                             nameBaseline, palette.text});
       if (settings.showPackageDescriptions && !actionInProgress &&
           !package.description.empty() && width >= 600 &&
-          rowHeight >= 54.0F) {
+          rowHeight >= 54.0F &&
+          rowHeight >= static_cast<float>(renderer.fontSize()) * 2.4F) {
+        const float descriptionBaseline =
+            rowY + std::min(layout.rowHeight * 0.78F,
+                            layout.rowHeight -
+                                static_cast<float>(renderer.fontSize()) * 0.55F);
         packageText.push_back(
             {fitText(package.description, packageTextWidth),
-             layout.rowContentX, rowY + layout.rowHeight * 0.78F,
-             palette.secondaryText});
+             layout.rowContentX, descriptionBaseline, palette.secondaryText});
       }
 
       if (settings.animations && !packageListExiting) {
@@ -4826,8 +5055,9 @@ struct PackageView::Impl {
 };
 
 PackageView::PackageView(core::Window& window, render::Renderer& renderer,
-                         pm::Manager packageManager)
-    : impl_(std::make_unique<Impl>(window, renderer, packageManager)) {}
+                         pm::Manager packageManager, bool flatpakAvailable)
+    : impl_(std::make_unique<Impl>(window, renderer, packageManager,
+                                   flatpakAvailable)) {}
 
 PackageView::~PackageView() = default;
 

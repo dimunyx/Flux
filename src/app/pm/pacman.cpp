@@ -10,13 +10,17 @@
 #include <cerrno>
 #include <cctype>
 #include <cstdlib>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "pm/progress.hpp"
 
 namespace pm {
 
@@ -27,7 +31,9 @@ struct CommandResult {
   int exitCode = 0;
 };
 
-CommandResult runCommand(const std::vector<std::string>& arguments) {
+CommandResult runCommand(
+    const std::vector<std::string>& arguments,
+    const std::function<void(std::string_view)>& onOutputLine = {}) {
   if (arguments.empty()) {
     throw std::invalid_argument("Cannot run an empty command");
   }
@@ -76,11 +82,26 @@ CommandResult runCommand(const std::vector<std::string>& arguments) {
 
   close(outputPipe[1]);
   CommandResult result;
+  std::string pendingLine;
+  const auto flushLines = [&] {
+    if (!onOutputLine) {
+      return;
+    }
+    std::size_t position = 0;
+    while ((position = pendingLine.find('\n')) != std::string::npos) {
+      onOutputLine(std::string_view(pendingLine).substr(0, position));
+      pendingLine.erase(0, position + 1);
+    }
+  };
   std::array<char, 4096> buffer{};
   while (true) {
     const ssize_t count = read(outputPipe[0], buffer.data(), buffer.size());
     if (count > 0) {
       result.output.append(buffer.data(), static_cast<size_t>(count));
+      if (onOutputLine) {
+        pendingLine.append(buffer.data(), static_cast<size_t>(count));
+        flushLines();
+      }
     } else if (count == 0) {
       break;
     } else if (errno != EINTR) {
@@ -89,6 +110,9 @@ CommandResult runCommand(const std::vector<std::string>& arguments) {
       static_cast<void>(waitpid(child, &ignoredStatus, 0));
       throw std::runtime_error("Failed to read package manager output");
     }
+  }
+  if (onOutputLine && !pendingLine.empty()) {
+    onOutputLine(pendingLine);
   }
   close(outputPipe[0]);
 
@@ -116,9 +140,10 @@ bool isEmptyQueryResult(const CommandResult& result) {
                      [](unsigned char character) { return std::isspace(character); });
 }
 
-CommandResult runSuccessfulCommand(const std::vector<std::string>& arguments,
-                                   bool allowNoMatches = false) {
-  CommandResult result = runCommand(arguments);
+CommandResult runSuccessfulCommand(
+    const std::vector<std::string>& arguments, bool allowNoMatches = false,
+    const std::function<void(std::string_view)>& onOutputLine = {}) {
+  CommandResult result = runCommand(arguments, onOutputLine);
   if (allowNoMatches && isEmptyQueryResult(result)) {
     result.output.clear();
     result.exitCode = 0;
@@ -135,6 +160,18 @@ CommandResult runSuccessfulCommand(const std::vector<std::string>& arguments,
     throw std::runtime_error(details);
   }
   return result;
+}
+
+std::function<void(std::string_view)> progressReporter(
+    const std::function<void(float)>& reportProgress,
+    detail::ProgressTracker& tracker) {
+  if (!reportProgress) {
+    return {};
+  }
+  return [&reportProgress, &tracker](std::string_view line) {
+    tracker.consume(line);
+    reportProgress(tracker.value());
+  };
 }
 
 bool validPackageName(std::string_view name) {
@@ -328,43 +365,62 @@ std::vector<Package> listPacmanInstalled(
   return packages;
 }
 
-void installPacman(std::string_view packageName) {
+void installPacman(std::string_view packageName,
+                   const std::function<void(float)>& reportProgress) {
   if (!validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/pacman", "--sync", "--noconfirm", "--needed", "--",
-       std::string(packageName)}));
+       std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void removePacman(std::string_view packageName) {
+void removePacman(std::string_view packageName,
+                  const std::function<void(float)>& reportProgress) {
   if (!validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/pacman", "--remove", "--noconfirm", "--",
-       std::string(packageName)}));
+       std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void clearPacmanCache() {
+void clearPacmanCache(const std::function<void(float)>& reportProgress) {
+  detail::ProgressTracker tracker;
   static_cast<void>(runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/find", "/var/cache/pacman/pkg", "-mindepth", "1",
-       "-maxdepth", "1", "-exec", "/usr/bin/rm", "-rf", "--", "{}", "+"}));
+       "-maxdepth", "1", "-exec", "/usr/bin/rm", "-rf", "--", "{}", "+"},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void updatePacmanPackages() {
+void updatePacmanPackages(const std::function<void(float)>& reportProgress,
+                          std::size_t expectedPackages) {
+  detail::ProgressTracker tracker(static_cast<float>(expectedPackages));
   static_cast<void>(runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/pacman", "--sync", "--refresh", "--sysupgrade",
-       "--noconfirm"}));
+       "--noconfirm"},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void updatePacmanPackage(std::string_view packageName) {
+void updatePacmanPackage(std::string_view packageName,
+                         const std::function<void(float)>& reportProgress) {
   if (!validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/pacman", "--sync", "--noconfirm",
-       "--needed", "--", std::string(packageName)}));
+       "--needed", "--", std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
 }  // namespace pm

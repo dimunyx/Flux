@@ -11,10 +11,14 @@ std::vector<Package> listDnfUpdates(
     const std::function<void(float)> &reportProgress = {});
 std::vector<Package> listDnfInstalled(
     const std::function<void(float)> &reportProgress = {});
-void installDnf(std::string_view packageName);
-void removeDnf(std::string_view packageName);
-void clearDnfCache();
-void updateDnfPackages();
-void updateDnfPackage(std::string_view packageName);
+void installDnf(std::string_view packageName,
+                const std::function<void(float)> &reportProgress = {});
+void removeDnf(std::string_view packageName,
+               const std::function<void(float)> &reportProgress = {});
+void clearDnfCache(const std::function<void(float)> &reportProgress = {});
+void updateDnfPackages(const std::function<void(float)> &reportProgress = {},
+                       std::size_t expectedPackages = 0);
+void updateDnfPackage(std::string_view packageName,
+                      const std::function<void(float)> &reportProgress = {});
 
 } // namespace pm

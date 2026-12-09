@@ -1,14 +1,17 @@
 #include "pm/dnf.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "pm/command.hpp"
+#include "pm/progress.hpp"
 
 namespace pm {
 
@@ -79,6 +82,18 @@ std::unordered_set<std::string> installedPackages() {
     names.insert(name);
   }
   return names;
+}
+
+std::function<void(std::string_view)> progressReporter(
+    const std::function<void(float)> &reportProgress,
+    detail::ProgressTracker &tracker) {
+  if (!reportProgress) {
+    return {};
+  }
+  return [&reportProgress, &tracker](std::string_view line) {
+    tracker.consume(line);
+    reportProgress(tracker.value());
+  };
 }
 
 } // namespace
@@ -164,41 +179,60 @@ std::vector<Package> listDnfInstalled(
   return packages;
 }
 
-void installDnf(std::string_view packageName) {
+void installDnf(std::string_view packageName,
+                const std::function<void(float)> &reportProgress) {
   if (!detail::validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(detail::runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/dnf", "install", "-y", "--",
-       std::string(packageName)}));
+       std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void removeDnf(std::string_view packageName) {
+void removeDnf(std::string_view packageName,
+               const std::function<void(float)> &reportProgress) {
   if (!detail::validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
-  static_cast<void>(
-      detail::runSuccessfulCommand({"/usr/bin/pkexec", "/usr/bin/dnf", "remove",
-                                    "-y", "--", std::string(packageName)}));
-}
-
-void clearDnfCache() {
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(detail::runSuccessfulCommand(
-      {"/usr/bin/pkexec", "/usr/bin/dnf", "clean", "all"}));
+      {"/usr/bin/pkexec", "/usr/bin/dnf", "remove", "-y", "--",
+       std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void updateDnfPackages() {
+void clearDnfCache(const std::function<void(float)> &reportProgress) {
+  detail::ProgressTracker tracker;
   static_cast<void>(detail::runSuccessfulCommand(
-      {"/usr/bin/pkexec", "/usr/bin/dnf", "upgrade", "-y"}));
+      {"/usr/bin/pkexec", "/usr/bin/dnf", "clean", "all"}, false,
+      progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
-void updateDnfPackage(std::string_view packageName) {
+void updateDnfPackages(const std::function<void(float)> &reportProgress,
+                       std::size_t expectedPackages) {
+  detail::ProgressTracker tracker(static_cast<float>(expectedPackages));
+  static_cast<void>(detail::runSuccessfulCommand(
+      {"/usr/bin/pkexec", "/usr/bin/dnf", "upgrade", "-y"}, false,
+      progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
+}
+
+void updateDnfPackage(std::string_view packageName,
+                      const std::function<void(float)> &reportProgress) {
   if (!detail::validPackageName(packageName)) {
     throw std::invalid_argument("Invalid package name");
   }
+  detail::ProgressTracker tracker(1.0F);
   static_cast<void>(detail::runSuccessfulCommand(
       {"/usr/bin/pkexec", "/usr/bin/dnf", "upgrade", "-y", "--",
-       std::string(packageName)}));
+       std::string(packageName)},
+      false, progressReporter(reportProgress, tracker)));
+  if (reportProgress) reportProgress(1.0F);
 }
 
 } // namespace pm

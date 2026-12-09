@@ -108,8 +108,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(flux PRIVATE $<$<CONFIG:Release>:-flto=thin>)
     target_link_options(flux PRIVATE $<$<CONFIG:Release>:-flto=thin>)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(flux PRIVATE $<$<CONFIG:Release>:-flto>)
-    target_link_options(flux PRIVATE $<$<CONFIG:Release>:-flto>)
+    # -flto=auto lets GCC split LTRANS jobs across all available cores (or the
+    # make jobserver) instead of compiling them serially.
+    target_compile_options(flux PRIVATE $<$<CONFIG:Release>:-flto=auto>)
+    target_link_options(flux PRIVATE $<$<CONFIG:Release>:-flto=auto>)
 endif()
 
 if(FLUX_SANITIZE)

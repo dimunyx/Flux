@@ -11,10 +11,15 @@ std::vector<Package> listPacmanUpdates(
     const std::function<void(float)>& reportProgress = {});
 std::vector<Package> listPacmanInstalled(
     const std::function<void(float)>& reportProgress = {});
-void installPacman(std::string_view packageName);
-void removePacman(std::string_view packageName);
-void clearPacmanCache();
-void updatePacmanPackages();
-void updatePacmanPackage(std::string_view packageName);
+void installPacman(std::string_view packageName,
+                   const std::function<void(float)>& reportProgress = {});
+void removePacman(std::string_view packageName,
+                  const std::function<void(float)>& reportProgress = {});
+void clearPacmanCache(const std::function<void(float)>& reportProgress = {});
+void updatePacmanPackages(
+    const std::function<void(float)>& reportProgress = {},
+    std::size_t expectedPackages = 0);
+void updatePacmanPackage(std::string_view packageName,
+                         const std::function<void(float)>& reportProgress = {});
 
 }  // namespace pm

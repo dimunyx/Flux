@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -34,7 +35,9 @@ inline bool isEmptyQueryResult(const CommandResult &result) {
 
 inline CommandResult
 runSuccessfulCommand(const std::vector<std::string> &arguments,
-                     bool allowNoMatches = false) {
+                     bool allowNoMatches = false,
+                     const std::function<void(std::string_view)> &onOutputLine =
+                         {}) {
   if (arguments.empty()) {
     throw std::invalid_argument("Cannot run an empty command");
   }
@@ -78,11 +81,26 @@ runSuccessfulCommand(const std::vector<std::string> &arguments,
   }
   close(outputPipe[1]);
   CommandResult result;
+  std::string pendingLine;
+  const auto flushLines = [&] {
+    if (!onOutputLine) {
+      return;
+    }
+    std::size_t position = 0;
+    while ((position = pendingLine.find('\n')) != std::string::npos) {
+      onOutputLine(std::string_view(pendingLine).substr(0, position));
+      pendingLine.erase(0, position + 1);
+    }
+  };
   std::array<char, 4096> buffer{};
   while (true) {
     const ssize_t count = read(outputPipe[0], buffer.data(), buffer.size());
     if (count > 0) {
       result.output.append(buffer.data(), static_cast<std::size_t>(count));
+      if (onOutputLine) {
+        pendingLine.append(buffer.data(), static_cast<std::size_t>(count));
+        flushLines();
+      }
     } else if (count == 0) {
       break;
     } else if (errno != EINTR) {
@@ -91,6 +109,9 @@ runSuccessfulCommand(const std::vector<std::string> &arguments,
       static_cast<void>(waitpid(child, &ignoredStatus, 0));
       throw std::runtime_error("Failed to read package manager output");
     }
+  }
+  if (onOutputLine && !pendingLine.empty()) {
+    onOutputLine(pendingLine);
   }
   close(outputPipe[0]);
   int status = 0;

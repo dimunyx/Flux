@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -7,7 +8,7 @@
 
 namespace pm {
 
-enum class Manager { none, pacman, dnf };
+enum class Manager { none, pacman, dnf, flatpak };
 
 struct Package {
   std::string name;
@@ -15,9 +16,11 @@ struct Package {
   std::string description;
   std::string repository;
   bool installed = false;
+  Manager manager = Manager::none;
 };
 
 Manager getPM(std::string_view distro, std::string_view idLike = {});
+bool isFlatpakAvailable();
 std::vector<Package> searchPackages(
     Manager manager, std::string_view query,
     const std::function<void(float)>& reportProgress = {});
@@ -25,10 +28,17 @@ std::vector<Package> listUpdates(
     Manager manager, const std::function<void(float)>& reportProgress = {});
 std::vector<Package> listInstalled(
     Manager manager, const std::function<void(float)>& reportProgress = {});
-void installPackage(Manager manager, std::string_view packageName);
-void removePackage(Manager manager, std::string_view packageName);
-void clearPackageCache(Manager manager);
-void updateAllPackages(Manager manager);
-void updatePackage(Manager manager, std::string_view packageName);
+void installPackage(Manager manager, std::string_view packageName,
+                    std::string_view repository = {},
+                    const std::function<void(float)>& reportProgress = {});
+void removePackage(Manager manager, std::string_view packageName,
+                   const std::function<void(float)>& reportProgress = {});
+void clearPackageCache(Manager manager,
+                       const std::function<void(float)>& reportProgress = {});
+void updateAllPackages(
+    Manager manager, const std::function<void(float)>& reportProgress = {},
+    std::size_t expectedPackages = 0);
+void updatePackage(Manager manager, std::string_view packageName,
+                   const std::function<void(float)>& reportProgress = {});
 
 }  // namespace pm

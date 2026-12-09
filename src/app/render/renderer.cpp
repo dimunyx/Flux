@@ -31,7 +31,7 @@ namespace {
 constexpr int kMinimumFontSize = 12;
 constexpr int kMaximumFontSize = 30;
 constexpr int kDefaultFontSize = 18;
-constexpr int kFontRasterScale = 4;
+constexpr int kFontRasterScale = 1;
 
 constexpr char kVertexShader[] = R"(
   #version 460 core
@@ -82,9 +82,9 @@ constexpr char kImageFragmentShader[] = R"(
     }
     vec4 color = texture(imageTexture, texCoords);
     if (imageThemed > 0.5) {
-      color.rgb = imageTint;
+      color = vec4(imageTint * color.a, color.a);
     }
-    color.a *= imageOpacity;
+    color *= imageOpacity;
     fragmentColor = color;
   }
 )";
@@ -408,10 +408,9 @@ struct Renderer::Impl {
 
   Character rasterizeCharacter(char32_t codepoint) const {
     FT_ULong loadedCodepoint = static_cast<FT_ULong>(codepoint);
-    // Avoid small-size grid fitting, then downsample the oversampled glyph
-    // texture through its mip chain for smoother edges.
-    constexpr FT_Int32 loadFlags =
-        FT_LOAD_RENDER | FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT;
+    // Rasterize at the final pixel size with light hinting. Supersampling and
+    // mipmap minification softened stem edges and could erode thin strokes.
+    constexpr FT_Int32 loadFlags = FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT;
     if (FT_Load_Char(face, loadedCodepoint, loadFlags) != 0) {
       loadedCodepoint = static_cast<FT_ULong>(U'?');
       if (FT_Load_Char(face, loadedCodepoint, loadFlags) != 0) {
@@ -468,11 +467,9 @@ struct Renderer::Impl {
     glBindTexture(GL_TEXTURE_2D, character.texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, character.width, character.height, 0,
                  GL_RED, GL_UNSIGNED_BYTE, pixels.data());
-    glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     return character;
   }
@@ -535,8 +532,17 @@ struct Renderer::Impl {
         throw std::runtime_error("SVG asset has invalid dimensions: " + path);
       }
 
-      imageWidth = std::max(1, static_cast<int>(std::ceil(intrinsicWidth)));
-      imageHeight = std::max(1, static_cast<int>(std::ceil(intrinsicHeight)));
+      // UI icons are never drawn larger than a few dozen pixels; rasterizing
+      // a huge sheet only makes the driver's mip chain coarser. Keep enough
+      // supersampling for crisp small icons without going overboard.
+      constexpr double kMaximumRasterExtent = 512.0;
+      const double rasterFactor =
+          std::min(1.0, kMaximumRasterExtent /
+                            std::max(intrinsicWidth, intrinsicHeight));
+      imageWidth = std::max(
+          1, static_cast<int>(std::ceil(intrinsicWidth * rasterFactor)));
+      imageHeight = std::max(
+          1, static_cast<int>(std::ceil(intrinsicHeight * rasterFactor)));
       cairo_surface_t* surface = cairo_image_surface_create(
           CAIRO_FORMAT_ARGB32, imageWidth, imageHeight);
       if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
@@ -570,22 +576,20 @@ struct Renderer::Impl {
       const int stride = cairo_image_surface_get_stride(surface) /
                          static_cast<int>(sizeof(std::uint32_t));
       pixels.resize(static_cast<std::size_t>(imageWidth) * imageHeight * 4U);
+      // Cairo hands back premultiplied ARGB. Keep it premultiplied so mipmap
+      // filtering averages colour and coverage together instead of dragging
+      // transparent black into the edges and muddying the icon.
       for (int y = 0; y < imageHeight; ++y) {
         for (int x = 0; x < imageWidth; ++x) {
           const std::uint32_t argb = source[y * stride + x];
-          const unsigned int alpha = (argb >> 24U) & 0xFFU;
-          const auto unpremultiply = [alpha](unsigned int channel) {
-            return alpha == 0U ? 0U : std::min(255U, channel * 255U / alpha);
-          };
           const std::size_t offset =
               (static_cast<std::size_t>(y) * imageWidth + x) * 4U;
-          pixels[offset] = static_cast<unsigned char>(
-              unpremultiply((argb >> 16U) & 0xFFU));
-          pixels[offset + 1U] = static_cast<unsigned char>(
-              unpremultiply((argb >> 8U) & 0xFFU));
-          pixels[offset + 2U] = static_cast<unsigned char>(
-              unpremultiply(argb & 0xFFU));
-          pixels[offset + 3U] = static_cast<unsigned char>(alpha);
+          pixels[offset] = static_cast<unsigned char>((argb >> 16U) & 0xFFU);
+          pixels[offset + 1U] =
+              static_cast<unsigned char>((argb >> 8U) & 0xFFU);
+          pixels[offset + 2U] = static_cast<unsigned char>(argb & 0xFFU);
+          pixels[offset + 3U] =
+              static_cast<unsigned char>((argb >> 24U) & 0xFFU);
         }
       }
       cairo_surface_destroy(surface);
@@ -612,6 +616,16 @@ struct Renderer::Impl {
       if (png_image_finish_read(&pngImage, nullptr, pixels.data(), 0, nullptr) == 0) {
         const std::string detail = pngImage.message;
         throw std::runtime_error("Could not decode image asset '" + path + "': " + detail);
+      }
+      // libpng decodes straight RGBA; premultiply to match the SVG path.
+      for (std::size_t offset = 0; offset + 3U < pixels.size(); offset += 4U) {
+        const unsigned int alpha = pixels[offset + 3U];
+        for (std::size_t channel = 0; channel < 3U; ++channel) {
+          pixels[offset + channel] = static_cast<unsigned char>(
+              (static_cast<unsigned int>(pixels[offset + channel]) * alpha +
+               127U) /
+              255U);
+        }
       }
     }
 
@@ -935,7 +949,9 @@ struct Renderer::Impl {
       return;
     }
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // Image pixels are stored premultiplied, so blend with ONE over the
+    // destination to keep antialiased edges free of dark halos.
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(imageProgram);
     glUniform2f(imageViewportLocation, static_cast<float>(width),
                 static_cast<float>(height));
@@ -996,8 +1012,12 @@ struct Renderer::Impl {
         const Character& character = characterForCodepoint(decoded.value);
         offset += decoded.length;
         cursorX += kerning(previousGlyph, character.glyphIndex);
-        const float x = cursorX + static_cast<float>(character.bearingX);
-        const float y = item.baseline - static_cast<float>(character.bearingY);
+        // Snap every glyph to the pixel grid so GL_LINEAR samples texel
+        // centers exactly and the text stays crisp instead of blurring.
+        const float x =
+            std::round(cursorX + static_cast<float>(character.bearingX));
+        const float y =
+            std::round(item.baseline - static_cast<float>(character.bearingY));
         const float rasterScale = static_cast<float>(kFontRasterScale);
         const float glyphWidth = static_cast<float>(character.width) / rasterScale;
         const float glyphHeight = static_cast<float>(character.height) / rasterScale;

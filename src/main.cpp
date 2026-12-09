@@ -29,10 +29,14 @@ int main(int argc, char* argv[]) {
     // --force starts the interface without package management, regardless of
     // the distribution. Without it, an unsupported distribution is an error.
     pm::Manager packageManager = pm::Manager::none;
+    bool flatpakAvailable = false;
     if (!force) {
       OSInfo os;
-      if (getOS(os) != 0 ||
-          (packageManager = pm::getPM(os.id, os.idLike)) == pm::Manager::none) {
+      const bool osKnown = getOS(os) == 0;
+      packageManager =
+          osKnown ? pm::getPM(os.id, os.idLike) : pm::Manager::none;
+      flatpakAvailable = pm::isFlatpakAvailable();
+      if (packageManager == pm::Manager::none && !flatpakAvailable) {
         std::cerr << catalog.text("app.unsupported") << '\n';
         return 1;
       }
@@ -40,7 +44,8 @@ int main(int argc, char* argv[]) {
 
     core::Window window(1280, 720, "Flux");
     render::Renderer renderer;
-    ui::PackageView packageView(window, renderer, packageManager);
+    ui::PackageView packageView(window, renderer, packageManager,
+                                flatpakAvailable);
 
     while (!window.shouldClose()) {
       window.pollEvents();

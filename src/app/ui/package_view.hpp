@@ -17,7 +17,7 @@ namespace ui {
 class PackageView {
  public:
   PackageView(core::Window& window, render::Renderer& renderer,
-              pm::Manager packageManager);
+              pm::Manager packageManager, bool flatpakAvailable);
   ~PackageView();
 
   PackageView(const PackageView&) = delete;

@@ -1,13 +1,35 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 #include <unordered_set>
 
 #include "pm/dnf.hpp"
+#include "pm/flatpak.hpp"
 #include "pm/pacman.hpp"
 #include "pm.hpp"
 
 namespace pm {
+
+namespace {
+
+bool isExecutable(const char* path) {
+  return access(path, X_OK) == 0;
+}
+
+std::vector<Package> withManager(std::vector<Package> packages,
+                                 Manager manager) {
+  for (Package& package : packages) {
+    package.manager = manager;
+  }
+  return packages;
+}
+
+}  // namespace
+
+bool isFlatpakAvailable() {
+  return isExecutable("/usr/bin/flatpak");
+}
 
 Manager getPM(std::string_view distro, std::string_view idLike) {
   if (distro == "arch") {
@@ -35,9 +57,11 @@ std::vector<Package> searchPackages(
     const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      return searchPacman(query, reportProgress);
+      return withManager(searchPacman(query, reportProgress), manager);
     case Manager::dnf:
-      return searchDnf(query, reportProgress);
+      return withManager(searchDnf(query, reportProgress), manager);
+    case Manager::flatpak:
+      return withManager(searchFlatpak(query, reportProgress), manager);
     case Manager::none:
       break;
   }
@@ -48,9 +72,11 @@ std::vector<Package> listUpdates(
     Manager manager, const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      return listPacmanUpdates(reportProgress);
+      return withManager(listPacmanUpdates(reportProgress), manager);
     case Manager::dnf:
-      return listDnfUpdates(reportProgress);
+      return withManager(listDnfUpdates(reportProgress), manager);
+    case Manager::flatpak:
+      return withManager(listFlatpakUpdates(reportProgress), manager);
     case Manager::none:
       break;
   }
@@ -61,36 +87,29 @@ std::vector<Package> listInstalled(
     Manager manager, const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      return listPacmanInstalled(reportProgress);
+      return withManager(listPacmanInstalled(reportProgress), manager);
     case Manager::dnf:
-      return listDnfInstalled(reportProgress);
+      return withManager(listDnfInstalled(reportProgress), manager);
+    case Manager::flatpak:
+      return withManager(listFlatpakInstalled(reportProgress), manager);
     case Manager::none:
       break;
   }
   throw std::invalid_argument("No supported package manager is selected");
 }
 
-void installPackage(Manager manager, std::string_view packageName) {
+void installPackage(Manager manager, std::string_view packageName,
+                    std::string_view repository,
+                    const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      installPacman(packageName);
+      installPacman(packageName, reportProgress);
       return;
     case Manager::dnf:
-      installDnf(packageName);
+      installDnf(packageName, reportProgress);
       return;
-    case Manager::none:
-      break;
-  }
-  throw std::invalid_argument("No supported package manager is selected");
-}
-
-void removePackage(Manager manager, std::string_view packageName) {
-  switch (manager) {
-    case Manager::pacman:
-      removePacman(packageName);
-      return;
-    case Manager::dnf:
-      removeDnf(packageName);
+    case Manager::flatpak:
+      installFlatpak(packageName, repository, reportProgress);
       return;
     case Manager::none:
       break;
@@ -98,13 +117,17 @@ void removePackage(Manager manager, std::string_view packageName) {
   throw std::invalid_argument("No supported package manager is selected");
 }
 
-void clearPackageCache(Manager manager) {
+void removePackage(Manager manager, std::string_view packageName,
+                   const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      clearPacmanCache();
+      removePacman(packageName, reportProgress);
       return;
     case Manager::dnf:
-      clearDnfCache();
+      removeDnf(packageName, reportProgress);
+      return;
+    case Manager::flatpak:
+      removeFlatpak(packageName, reportProgress);
       return;
     case Manager::none:
       break;
@@ -112,13 +135,17 @@ void clearPackageCache(Manager manager) {
   throw std::invalid_argument("No supported package manager is selected");
 }
 
-void updateAllPackages(Manager manager) {
+void clearPackageCache(Manager manager,
+                       const std::function<void(float)>& reportProgress) {
   switch (manager) {
     case Manager::pacman:
-      updatePacmanPackages();
+      clearPacmanCache(reportProgress);
       return;
     case Manager::dnf:
-      updateDnfPackages();
+      clearDnfCache(reportProgress);
+      return;
+    case Manager::flatpak:
+      clearFlatpakCache(reportProgress);
       return;
     case Manager::none:
       break;
@@ -126,13 +153,36 @@ void updateAllPackages(Manager manager) {
   throw std::invalid_argument("No supported package manager is selected");
 }
 
-void updatePackage(Manager manager, std::string_view packageName) {
+void updateAllPackages(
+    Manager manager, const std::function<void(float)>& reportProgress,
+    std::size_t expectedPackages) {
   switch (manager) {
     case Manager::pacman:
-      updatePacmanPackage(packageName);
+      updatePacmanPackages(reportProgress, expectedPackages);
       return;
     case Manager::dnf:
-      updateDnfPackage(packageName);
+      updateDnfPackages(reportProgress, expectedPackages);
+      return;
+    case Manager::flatpak:
+      updateFlatpakPackages(reportProgress, expectedPackages);
+      return;
+    case Manager::none:
+      break;
+  }
+  throw std::invalid_argument("No supported package manager is selected");
+}
+
+void updatePackage(Manager manager, std::string_view packageName,
+                   const std::function<void(float)>& reportProgress) {
+  switch (manager) {
+    case Manager::pacman:
+      updatePacmanPackage(packageName, reportProgress);
+      return;
+    case Manager::dnf:
+      updateDnfPackage(packageName, reportProgress);
+      return;
+    case Manager::flatpak:
+      updateFlatpakPackage(packageName, reportProgress);
       return;
     case Manager::none:
       break;
