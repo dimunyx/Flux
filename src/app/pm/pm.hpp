@@ -12,12 +12,17 @@ enum class Manager { none, pacman, dnf, flatpak };
 
 struct Package {
   std::string name;
+  std::string identifier;  // backend package id (e.g. Flatpak app ID); empty => use name
   std::string version;
   std::string description;
   std::string repository;
+  std::string size;
+  std::string installDate;
   bool installed = false;
   Manager manager = Manager::none;
 };
+
+Package getPackageDetails(Manager manager, const Package& package);
 
 Manager getPM(std::string_view distro, std::string_view idLike = {});
 bool isFlatpakAvailable();

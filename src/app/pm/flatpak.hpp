@@ -22,4 +22,6 @@ void updateFlatpakPackages(
 void updateFlatpakPackage(std::string_view packageName,
                           const std::function<void(float)>& reportProgress = {});
 
+
+Package getFlatpakPackageDetails(const Package& package);
 }  // namespace pm

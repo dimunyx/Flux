@@ -109,5 +109,15 @@
   "package.install": "Встановити",
   "package.remove": "Видалити",
   "package.info": "Докладніше",
-  "package.copyName": "Копіювати назву"
+  "package.copyName": "Копіювати назву",
+  "search.source.system": "Система",
+  "search.source.flatpak": "Flatpak",
+  "cache.details.flatpak": "Видаляє невикористовувані середовища виконання та розширення Flatpak.",
+  "cache.location.flatpak": "Команда: flatpak uninstall --unused",
+  "info.statusLabel": "Статус",
+  "info.managerLabel": "Пак. мен.",
+  "info.sizeLabel": "Розмір",
+  "info.dateLabel": "Дата",
+  "info.versionLabel": "Версія",
+  "info.repositoryLabel": "Репозиторій"
 }

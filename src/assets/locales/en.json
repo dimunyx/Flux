@@ -109,5 +109,15 @@
   "package.install": "Install",
   "package.remove": "Remove",
   "package.info": "Details",
-  "package.copyName": "Copy name"
+  "package.copyName": "Copy name",
+  "search.source.system": "System",
+  "search.source.flatpak": "Flatpak",
+  "cache.details.flatpak": "Removes unused Flatpak runtimes and extensions.",
+  "cache.location.flatpak": "Runs: flatpak uninstall --unused",
+  "info.statusLabel": "Status",
+  "info.managerLabel": "Pack. Man",
+  "info.sizeLabel": "Size",
+  "info.dateLabel": "Date",
+  "info.versionLabel": "Version",
+  "info.repositoryLabel": "Repository"
 }

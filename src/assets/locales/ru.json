@@ -109,5 +109,15 @@
   "package.install": "Установить",
   "package.remove": "Удалить",
   "package.info": "Подробнее",
-  "package.copyName": "Копировать имя"
+  "package.copyName": "Копировать имя",
+  "search.source.system": "Система",
+  "search.source.flatpak": "Flatpak",
+  "cache.details.flatpak": "Удаляет неиспользуемые среды выполнения и расширения Flatpak.",
+  "cache.location.flatpak": "Команда: flatpak uninstall --unused",
+  "info.statusLabel": "Статус",
+  "info.managerLabel": "Пак. мен.",
+  "info.sizeLabel": "Размер",
+  "info.dateLabel": "Дата",
+  "info.versionLabel": "Версия",
+  "info.repositoryLabel": "Репозиторий"
 }

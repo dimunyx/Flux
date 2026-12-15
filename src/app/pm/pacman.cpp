@@ -423,4 +423,67 @@ void updatePacmanPackage(std::string_view packageName,
   if (reportProgress) reportProgress(1.0F);
 }
 
+Package getPacmanPackageDetails(const Package& package) {
+  Package details = package;
+  const std::string name = package.identifier.empty() ? package.name : package.identifier;
+  auto parse = [&](const std::string& output) {
+    std::istringstream lines(output);
+    std::string line;
+    std::string currentKey;
+    while (std::getline(lines, line)) {
+      if (line.empty()) continue;
+      const auto colon = line.find(':');
+      if (colon != std::string::npos) {
+        currentKey = line.substr(0, colon);
+        while (!currentKey.empty() && (currentKey.back()==' ' || currentKey.back()=='\t')) currentKey.pop_back();
+        std::string value = line.substr(colon + 1);
+        const auto first = value.find_first_not_of(" \t");
+        value = first == std::string::npos ? std::string{} : value.substr(first);
+
+        const bool keyName = (currentKey == "Name" || currentKey == "Имя");
+        const bool keyVersion = (currentKey == "Version" || currentKey == "Версия");
+        const bool keyDesc = (currentKey == "Description" || currentKey == "Описание");
+        const bool keyInstalledSize = (currentKey == "Installed Size" || currentKey == "Установленный размер");
+        const bool keyDownloadSize = (currentKey == "Download Size" || currentKey == "Размер загрузки");
+        const bool keyInstallDate = (currentKey == "Install Date" || currentKey == "Дата установки");
+        const bool keyBuildDate = (currentKey == "Build Date" || currentKey == "Дата сборки");
+        const bool keyRepo = (currentKey == "Repository" || currentKey == "Репозиторий");
+
+        if (keyName && !value.empty()) {
+          details.name = value;
+        } else if (keyVersion && !value.empty()) {
+          details.version = value;
+        } else if (keyDesc && !value.empty()) {
+          details.description = value;
+        } else if (keyInstalledSize && !value.empty()) {
+          details.size = value; // prefer installed size
+        } else if (keyDownloadSize && details.size.empty() && !value.empty()) {
+          details.size = value;
+        } else if (keyInstallDate && !value.empty() && value != "None") {
+          details.installDate = value; // prefer install date
+        } else if (keyBuildDate && details.installDate.empty() && !value.empty()) {
+          details.installDate = value;
+        } else if (keyRepo && !value.empty() && value != "None") {
+          details.repository = value;
+        }
+      } else if ((currentKey == "Description" || currentKey == "Описание") &&
+                 !line.empty() && line[0] == ' ') {
+        const auto first = line.find_first_not_of(" \t");
+        if (first != std::string::npos) details.description += " " + line.substr(first);
+      }
+    }
+  };
+  try {
+    const auto local = runSuccessfulCommand({"/usr/bin/pacman", "-Qi", "--", name}, true);
+    parse(local.output);
+    details.installed = true;
+  } catch (...) {
+    try {
+      const auto sync = runSuccessfulCommand({"/usr/bin/pacman", "-Si", name}, true);
+      parse(sync.output);
+    } catch (...) {}
+  }
+  return details;
+}
+
 }  // namespace pm

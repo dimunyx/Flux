@@ -109,5 +109,15 @@
   "package.install": "Instalează",
   "package.remove": "Elimină",
   "package.info": "Detalii",
-  "package.copyName": "Copiază numele"
+  "package.copyName": "Copiază numele",
+  "search.source.system": "Sistem",
+  "search.source.flatpak": "Flatpak",
+  "cache.details.flatpak": "Elimină runtime-urile și extensiile Flatpak nefolosite.",
+  "cache.location.flatpak": "Rulează: flatpak uninstall --unused",
+  "info.statusLabel": "Stare",
+  "info.managerLabel": "Man. pachete",
+  "info.sizeLabel": "Dimensiune",
+  "info.dateLabel": "Data",
+  "info.versionLabel": "Versiune",
+  "info.repositoryLabel": "Depozit"
 }

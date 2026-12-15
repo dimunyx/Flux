@@ -190,4 +190,18 @@ void updatePackage(Manager manager, std::string_view packageName,
   throw std::invalid_argument("No supported package manager is selected");
 }
 
+Package getPackageDetails(Manager manager, const Package& package) {
+  switch (manager) {
+    case Manager::pacman:
+      return getPacmanPackageDetails(package);
+    case Manager::dnf:
+      return getDnfPackageDetails(package);
+    case Manager::flatpak:
+      return getFlatpakPackageDetails(package);
+    case Manager::none:
+      break;
+  }
+  throw std::invalid_argument("No supported package manager is selected");
+}
+
 }  // namespace pm

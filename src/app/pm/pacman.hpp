@@ -22,4 +22,6 @@ void updatePacmanPackages(
 void updatePacmanPackage(std::string_view packageName,
                          const std::function<void(float)>& reportProgress = {});
 
+
+Package getPacmanPackageDetails(const Package& package);
 }  // namespace pm

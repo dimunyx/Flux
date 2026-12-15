@@ -20,5 +20,6 @@ void updateDnfPackages(const std::function<void(float)> &reportProgress = {},
                        std::size_t expectedPackages = 0);
 void updateDnfPackage(std::string_view packageName,
                       const std::function<void(float)> &reportProgress = {});
+Package getDnfPackageDetails(const Package& package);
 
 } // namespace pm

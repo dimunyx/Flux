@@ -235,4 +235,47 @@ void updateDnfPackage(std::string_view packageName,
   if (reportProgress) reportProgress(1.0F);
 }
 
+Package getDnfPackageDetails(const Package& package) {
+  Package details = package;
+  const std::string name = package.identifier.empty() ? package.name : package.identifier;
+  auto parse = [&](const std::string& output) {
+    std::istringstream lines(output);
+    std::string line;
+    std::string currentKey;
+    while (std::getline(lines, line)) {
+      if (line.empty()) continue;
+      const auto colon = line.find(':');
+      if (colon != std::string::npos && (line.empty() || line[0] != ' ' || currentKey.empty() || line.find(" : ") != std::string::npos)) {
+        currentKey = line.substr(0, colon);
+        while (!currentKey.empty() && (currentKey.back()==' '||currentKey.back()=='\t')) currentKey.pop_back();
+        std::string value = line.substr(colon + 1);
+        const auto first = value.find_first_not_of(" \t");
+        value = first == std::string::npos ? std::string{} : value.substr(first);
+        if (currentKey == "Name" && !value.empty()) details.name = value;
+        else if ((currentKey == "Version" || currentKey == "Version      " ) && !value.empty()) details.version = value;
+        else if (currentKey == "Description" && !value.empty()) details.description = value;
+        else if (currentKey == "Summary" && details.description.empty() && !value.empty()) details.description = value;
+        else if ((currentKey == "Installed Size" || currentKey == "Size" || currentKey == "Download size") && details.size.empty() && !value.empty()) details.size = value;
+        else if ((currentKey == "Install Date" || currentKey == "Install Date  " ) && !value.empty()) details.installDate = value;
+        else if (currentKey == "Repository" && !value.empty() && value != "@System") details.repository = value;
+        else if (currentKey == "From repo" && !value.empty()) details.repository = value;
+      } else if (currentKey == "Description" && !line.empty() && line[0] == ' ') {
+        const auto first = line.find_first_not_of(" \t");
+        if (first != std::string::npos) details.description += " " + line.substr(first);
+      }
+    }
+  };
+  try {
+    const auto out = detail::runSuccessfulCommand({"/usr/bin/dnf","info","-y","--",name}, true);
+    parse(out.output);
+  } catch (...) {
+    try {
+      const auto out = detail::runSuccessfulCommand({"/usr/bin/dnf","repoquery","--info","--",name}, true);
+      parse(out.output);
+    } catch (...) {}
+  }
+  // normalize version with release if only version captured
+  return details;
+}
+
 } // namespace pm
