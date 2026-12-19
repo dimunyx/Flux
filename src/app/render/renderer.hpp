@@ -7,6 +7,10 @@
 #include <string_view>
 #include <vector>
 
+namespace core {
+class Window;
+}
+
 namespace render {
 
 struct TextItem {
@@ -54,7 +58,7 @@ struct ClipRect {
 
 class Renderer {
  public:
-  Renderer();
+  explicit Renderer(core::Window& window);
   ~Renderer();
 
   Renderer(const Renderer&) = delete;
@@ -66,6 +70,7 @@ class Renderer {
   std::string fontFacePath() const;
   std::string fontFamily() const;
   std::string fontStyle() const;
+  std::string rendererInfo() const;
   std::vector<FontFace> fontFaces() const;
   void setFontFace(const std::string& path);
   void useSystemFont();
@@ -81,6 +86,7 @@ class Renderer {
   void drawOverlay(int width, int height, std::span<const RectItem> rectangles,
                    std::span<const TextItem> text,
                    std::span<const ImageItem> images = {}) const;
+  void present() const;
 
  private:
   struct Impl;

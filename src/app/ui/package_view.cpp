@@ -25,6 +25,7 @@
 #include <iomanip>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -277,6 +278,26 @@ std::size_t nextCodepointPosition(std::string_view text, std::size_t position) {
     return text.size();
   }
   return std::min(text.size(), position + decodeCodepoint(text, position).length);
+}
+
+bool equalsIgnoreCase(char left, char right) {
+  return std::tolower(static_cast<unsigned char>(left)) ==
+         std::tolower(static_cast<unsigned char>(right));
+}
+
+bool containsIgnoreCase(std::string_view haystack, std::string_view needle) {
+  if (needle.empty()) {
+    return true;
+  }
+  return std::search(haystack.begin(), haystack.end(), needle.begin(),
+                     needle.end(), equalsIgnoreCase) != haystack.end();
+}
+
+bool packageMatchesInstalledQuery(const pm::Package& package,
+                                  std::string_view query) {
+  return query.empty() || containsIgnoreCase(package.name, query) ||
+         containsIgnoreCase(package.identifier, query) ||
+         containsIgnoreCase(package.description, query);
 }
 
 struct Layout {
@@ -1205,8 +1226,11 @@ struct PackageView::Impl {
   mutable std::unordered_map<std::string, float> switchPositions;
   mutable std::unordered_map<std::string, PackageAppearance>
       packageAppearanceStarts;
+  mutable bool hoverInputEnabled = true;
   std::vector<pm::Package> packages;
+  std::vector<pm::Package> installedPackages;
   std::vector<pm::Package> savedPackages;
+  std::string savedPackagesQuery;
   std::vector<render::FontFace> fontFaces;
   std::vector<std::string> fontFamilies;
   std::vector<render::FontFace> dropdownChoices;
@@ -1214,6 +1238,7 @@ struct PackageView::Impl {
   std::vector<CustomTheme> customThemes;
   std::vector<std::string> dropdownLanguageChoices;
   std::vector<SparkParticle> sparkParticles;
+  std::mt19937 sparkRandom{std::random_device{}()};
   std::vector<AnimatedGlyph> queryGlyphs;
   std::vector<DisappearingGlyph> disappearingGlyphs;
   std::string activeActionPackage;
@@ -1391,6 +1416,14 @@ struct PackageView::Impl {
       pointer = contains(layout.cancelCacheButton, cursorX, cursorY) ||
                 contains(layout.confirmCacheButton, cursorX, cursorY);
     } else if (settingsOpen) {
+      if (dropdownOpen) {
+        const DropdownGeometry geometry = dropdownGeometry(layout);
+        if (contains(geometry.panel, cursorX, cursorY)) {
+          glfwSetCursor(window,
+                        pointerCursor != nullptr ? pointerCursor : nullptr);
+          return;
+        }
+      }
       pointer =
           contains(layout.settingsHeaderCloseButton, cursorX, cursorY) ||
           contains(layout.closeSettingsButton, cursorX, cursorY) ||
@@ -1419,12 +1452,8 @@ struct PackageView::Impl {
         pointer = pointer || contains(layout.clearCacheButton, cursorX, cursorY) ||
                   contains(layout.resetSettingsButton, cursorX, cursorY);
       }
-      if (dropdownOpen) {
-        const DropdownGeometry geometry = dropdownGeometry(layout);
-        pointer = pointer || contains(geometry.panel, cursorX, cursorY);
-      }
     } else if (!packageInfoOpen) {
-      text = view == ViewMode::packages &&
+      text = (view == ViewMode::packages || view == ViewMode::installed) &&
              contains(layout.searchField, cursorX, cursorY);
       pointer = contains(layout.packagesButton, cursorX, cursorY) ||
                 contains(layout.settingsButton, cursorX, cursorY) ||
@@ -1435,9 +1464,10 @@ struct PackageView::Impl {
                  contains(layout.packagesCloseButton, cursorX, cursorY)) ||
                 (view == ViewMode::updates &&
                  contains(layout.reloadButton, cursorX, cursorY)) ||
-                (view != ViewMode::installed &&
-                 contains(layout.searchButton, cursorX, cursorY)) ||
-                (view == ViewMode::packages && layout.showClearQueryButton &&
+                contains(layout.searchButton, cursorX, cursorY) ||
+                ((view == ViewMode::packages ||
+                  view == ViewMode::installed) &&
+                 layout.showClearQueryButton &&
                  clearQueryButtonTransition > 0.005F &&
                  contains(layout.clearQueryButton, cursorX, cursorY));
       pointer = pointer ||
@@ -1511,6 +1541,7 @@ struct PackageView::Impl {
     sourceMenuOpen = false;
     packages.clear();
     savedPackages.clear();
+    installedPackages.clear();
     packageAppearanceStarts.clear();
     packageListExiting = false;
     scrollOffset = scrollPosition = 0.0F;
@@ -1715,9 +1746,51 @@ struct PackageView::Impl {
     }
   }
 
+  void applyInstalledFilter(bool updateStatus, bool resetAppearance) {
+    packages.clear();
+    packages.reserve(installedPackages.size());
+    for (const pm::Package& package : installedPackages) {
+      if (packageMatchesInstalledQuery(package, query)) {
+        packages.push_back(package);
+      }
+    }
+    if (resetAppearance) {
+      packageAppearanceStarts.clear();
+    }
+    packageListExiting = false;
+    packageListTransition = 1.0F;
+    scrollOffset = 0.0F;
+    scrollPosition = 0.0F;
+    if (updateStatus) {
+      if (installedPackages.empty()) {
+        status = catalog.text("installed.none");
+      } else if (packages.empty()) {
+        status = catalog.text("installed.noMatches");
+      } else if (!query.empty()) {
+        status = catalog.format("installed.foundQuery",
+                                {{"count", std::to_string(packages.size())}});
+      } else {
+        status = catalog.format("installed.found",
+                                {{"count", std::to_string(packages.size())}});
+      }
+    }
+  }
+
   void queryChanged() {
     syncQueryGlyphs();
     lastCaretActivity = std::chrono::steady_clock::now();
+    if (view == ViewMode::installed) {
+      if (searchTask.valid()) {
+        packages.clear();
+        packageAppearanceStarts.clear();
+        packageListExiting = false;
+        scrollOffset = 0.0F;
+        scrollPosition = 0.0F;
+      } else {
+        applyInstalledFilter(true, false);
+      }
+      return;
+    }
     packages.clear();
     scrollOffset = 0;
     scrollPosition = 0.0F;
@@ -1838,8 +1911,9 @@ struct PackageView::Impl {
 
   static void onCharacter(GLFWwindow* window, unsigned int codepoint) {
     Impl* self = fromWindow(window);
-    if (self == nullptr || self->settingsOpen || self->view != ViewMode::packages || !self->searchFocused ||
-        self->cacheConfirmOpen || self->packageInfoOpen ||
+    if (self == nullptr || self->settingsOpen ||
+        (self->view != ViewMode::packages && self->view != ViewMode::installed) ||
+        !self->searchFocused || self->cacheConfirmOpen || self->packageInfoOpen ||
         self->infoTransition > 0.005F || codepoint < 32 ||
         (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint > 0x10FFFF ||
         (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
@@ -1880,10 +1954,12 @@ struct PackageView::Impl {
       } else if (self->settingsOpen) {
         self->settingsOpen = false;
         self->activeSlider = SliderKind::none;
+      } else if ((self->view == ViewMode::packages ||
+                  self->view == ViewMode::installed) &&
+                 self->searchFocused && !self->query.empty()) {
+        self->clearQuery();
       } else if (self->view != ViewMode::packages) {
         self->showPackages();
-      } else if (self->searchFocused && !self->query.empty()) {
-        self->clearQuery();
       }
       return;
     }
@@ -2022,7 +2098,11 @@ struct PackageView::Impl {
       self->moveCursor(self->query.size(), shift);
     } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
       self->selectionAnchor = std::string::npos;
-      self->startSearch();
+      if (self->view == ViewMode::installed) {
+        self->startInstalledSearch();
+      } else {
+        self->startSearch();
+      }
     }
   }
 
@@ -2131,6 +2211,10 @@ struct PackageView::Impl {
 
   void startInstalledSearch() {
     if (searchTask.valid() || !hasManager()) return;
+    if (settings.restoreLastSearch) {
+      settings.lastSearch = query;
+      persistSettings();
+    }
     beginPackageListExit();
     pendingView = ViewMode::installed;
     const pm::Manager manager = activeManager();
@@ -2151,6 +2235,7 @@ struct PackageView::Impl {
     }
     if (view == ViewMode::packages) {
       savedPackages = std::move(packages);
+      savedPackagesQuery = query;
     }
     packageAppearanceStarts.clear();
     view = ViewMode::updates;
@@ -2167,26 +2252,38 @@ struct PackageView::Impl {
     }
     if (view == ViewMode::packages) {
       savedPackages = std::move(packages);
+      savedPackagesQuery = query;
     }
     packageAppearanceStarts.clear();
     view = ViewMode::installed;
     scrollOffset = scrollPosition = 0.0F;
-    searchFocused = false;
+    searchFocused = true;
     startInstalledSearch();
   }
 
   void showPackages() {
     if (view == ViewMode::packages) return;
     contextMenu.open = false;
-    packages = std::move(savedPackages);
+    const bool sameQuery = query == savedPackagesQuery;
+    if (sameQuery) {
+      packages = std::move(savedPackages);
+    } else {
+      savedPackages.clear();
+      packages.clear();
+    }
     packageAppearanceStarts.clear();
     view = ViewMode::packages;
     packageListExiting = false;
     scrollOffset = scrollPosition = 0.0F;
     searchFocused = true;
-    status = packages.empty() ? catalog.text("status.enterQuery")
-                              : catalog.format("status.foundResults",
-                                  {{"count", std::to_string(packages.size())}});
+    if (!sameQuery) {
+      status = query.empty() ? catalog.text("status.enterQuery")
+                             : catalog.text("status.pressSearch");
+    } else {
+      status = packages.empty() ? catalog.text("status.enterQuery")
+                                : catalog.format("status.foundResults",
+                                    {{"count", std::to_string(packages.size())}});
+    }
   }
 
   void beginPackageListExit() {
@@ -2450,11 +2547,16 @@ struct PackageView::Impl {
       const ViewMode completedView = pendingView;
       pendingView = ViewMode::packages;
       if (completedView != view) return;
+      searchProgress.store(1.0F, std::memory_order_relaxed);
+      if (completedView == ViewMode::installed) {
+        installedPackages = std::move(results);
+        applyInstalledFilter(true, true);
+        return;
+      }
       packages = std::move(results);
       packageAppearanceStarts.clear();
       packageListExiting = false;
       packageListTransition = 1.0F;
-      searchProgress.store(1.0F, std::memory_order_relaxed);
       scrollOffset = 0;
       scrollPosition = 0.0F;
       switch (view) {
@@ -2465,10 +2567,6 @@ struct PackageView::Impl {
                             {{"count", std::to_string(packages.size())}});
           break;
         case ViewMode::installed:
-          status = packages.empty()
-                       ? catalog.text("installed.none")
-                       : catalog.format("installed.found",
-                            {{"count", std::to_string(packages.size())}});
           break;
         case ViewMode::packages:
           status = packages.empty()
@@ -3237,15 +3335,15 @@ struct PackageView::Impl {
       return;
     }
 
-    if (view == ViewMode::packages && layout.showClearQueryButton &&
-        clearQueryButtonTransition > 0.5F &&
+    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+        layout.showClearQueryButton && clearQueryButtonTransition > 0.5F &&
         contains(layout.clearQueryButton, cursorX, cursorY)) {
       triggerButtonPress(layout.clearQueryButton);
       searchFocused = true;
       clearQuery();
       return;
     }
-    if (view == ViewMode::packages &&
+    if ((view == ViewMode::packages || view == ViewMode::installed) &&
         contains(layout.searchField, cursorX, cursorY)) {
       searchFocused = true;
       queryCursor = queryPositionAtCursor(layout.queryTextWidth, layout.queryTextX);
@@ -3261,12 +3359,16 @@ struct PackageView::Impl {
       startUpdateSearch();
       return;
     }
-    if (view != ViewMode::installed &&
-        contains(layout.searchButton, cursorX, cursorY)) {
+    if (contains(layout.searchButton, cursorX, cursorY)) {
       triggerButtonPress(layout.searchButton);
       searchFocused = false;
-      if (view == ViewMode::updates) updatesOpen = true;
-      else startSearch();
+      if (view == ViewMode::updates) {
+        updatesOpen = true;
+      } else if (view == ViewMode::installed) {
+        startInstalledSearch();
+      } else {
+        startSearch();
+      }
       return;
     }
     if (layout.visibleRows > 0 &&
@@ -3330,17 +3432,44 @@ struct PackageView::Impl {
     if (!settings.clickSparks) {
       return;
     }
-    constexpr int particleCount = 12;
     constexpr float fullTurn = 6.28318530718F;
+    std::uniform_int_distribution<int> particleCountDistribution(10, 16);
+    std::uniform_real_distribution<float> angleDistribution(0.0F, fullTurn);
+    std::uniform_real_distribution<float> speedDistribution(55.0F, 190.0F);
+    std::uniform_real_distribution<float> liftDistribution(-24.0F, 24.0F);
+    std::uniform_real_distribution<float> lifetimeDistribution(0.28F, 0.62F);
+    std::uniform_real_distribution<float> sizeDistribution(1.5F, 4.0F);
+    std::uniform_real_distribution<float> offsetDistribution(-2.0F, 2.0F);
+    std::uniform_real_distribution<float> brightnessDistribution(0.72F, 1.0F);
+    std::uniform_int_distribution<int> colorDistribution(0, 2);
+    const Palette& palette = currentPalette();
+    const int particleCount = particleCountDistribution(sparkRandom);
     for (int index = 0; index < particleCount; ++index) {
-      const float phase =
-          fullTurn * static_cast<float>(index) / particleCount;
-      const float speed = 80.0F + static_cast<float>((index * 37) % 70);
+      const float angle = angleDistribution(sparkRandom);
+      const float speed = speedDistribution(sparkRandom);
+      const float brightness = brightnessDistribution(sparkRandom);
+      std::array<float, 3> color = palette.primary;
+      switch (colorDistribution(sparkRandom)) {
+        case 0:
+          color = palette.primary;
+          break;
+        case 1:
+          color = palette.primaryContainer;
+          break;
+        default:
+          color = palette.text;
+          break;
+      }
+      for (float& channel : color) {
+        channel = std::clamp(channel * brightness, 0.0F, 1.0F);
+      }
       sparkParticles.push_back(
-          {static_cast<float>(cursorX), static_cast<float>(cursorY),
-           std::cos(phase) * speed, std::sin(phase) * speed - 20.0F, 0.0F,
-           0.42F, 2.0F + static_cast<float>(index % 3),
-           (index % 3 == 0) ? kLightPalette.primary : kDarkPalette.primary});
+          {static_cast<float>(cursorX) + offsetDistribution(sparkRandom),
+           static_cast<float>(cursorY) + offsetDistribution(sparkRandom),
+           std::cos(angle) * speed,
+           std::sin(angle) * speed + liftDistribution(sparkRandom), 0.0F,
+           lifetimeDistribution(sparkRandom), sizeDistribution(sparkRandom),
+           color});
     }
     constexpr std::size_t maximumParticles = 180;
     if (sparkParticles.size() > maximumParticles) {
@@ -3466,7 +3595,8 @@ struct PackageView::Impl {
     }
     const float clearBlend = 1.0F - std::exp(-frameDeltaSeconds * 22.0F);
     const bool clearButtonVisible =
-        view == ViewMode::packages && !query.empty() && framebufferWidth > 0 &&
+        (view == ViewMode::packages || view == ViewMode::installed) &&
+        !query.empty() && framebufferWidth > 0 &&
         framebufferHeight > 0 &&
         makeLayout(framebufferWidth, framebufferHeight, renderer,
                    settings.compactList, view == ViewMode::updates,
@@ -3586,6 +3716,10 @@ struct PackageView::Impl {
                              std::chrono::steady_clock::now()};
   }
 
+  bool isHovered(const Bounds& bounds) const {
+    return hoverInputEnabled && contains(bounds, cursorX, cursorY);
+  }
+
   void drawButton(std::vector<render::RectItem>& rectangles,
                   std::vector<render::TextItem>& text,
                   std::vector<render::ImageItem>& images, const Bounds& bounds,
@@ -3601,7 +3735,7 @@ struct PackageView::Impl {
     const std::string hoverKey =
         interactionId.empty() ? buttonKey(bounds) : std::move(interactionId);
     float& hoverAmount = hoverAmounts[hoverKey];
-    const float target = contains(bounds, cursorX, cursorY) ? 1.0F : 0.0F;
+    const float target = isHovered(bounds) ? 1.0F : 0.0F;
     const float blend = settings.animations
                             ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
                             : 1.0F;
@@ -3767,7 +3901,7 @@ struct PackageView::Impl {
                   float scale, const Palette& palette) const {
     const std::string sliderKey(key);
     float& hoverAmount = hoverAmounts[sliderKey];
-    const float target = contains(bounds, cursorX, cursorY) ? 1.0F : 0.0F;
+    const float target = isHovered(bounds) ? 1.0F : 0.0F;
     const float blend = settings.animations
                             ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
                             : 1.0F;
@@ -3916,7 +4050,7 @@ struct PackageView::Impl {
       const bool currentChoice = dropdownChoiceIsCurrent(index);
       const bool highlighted =
           static_cast<int>(index) == dropdownHighlightedIndex;
-      const bool hovered = contains(rowBounds, cursorX, cursorY);
+      const bool hovered = isHovered(rowBounds);
       std::string hoverKey = "font-dropdown:" + std::to_string(index);
       float& hoverAmount = hoverAmounts[hoverKey];
       const float blend = settings.animations
@@ -4154,6 +4288,14 @@ struct PackageView::Impl {
                         panel.x + 30.0F,
                         layout.resetSettingsButton.y - 20.0F * scale,
                         palette.secondaryText});
+        const float rendererBaseline = renderer.baselineForCenter(
+            layout.resetSettingsButton.y + layout.resetSettingsButton.height +
+            28.0F * scale);
+        text.push_back(
+            {fitText(catalog.format("settings.renderer",
+                                    {{"renderer", renderer.rendererInfo()}}),
+                     panel.width - 60.0F),
+             panel.x + 30.0F, rendererBaseline, palette.secondaryText});
       }
 
       if (settingsCategory == SettingsCategory::appearance) {
@@ -4279,7 +4421,7 @@ struct PackageView::Impl {
                               ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
                               : 1.0F;
       hoverAmount +=
-          ((contains(rowBounds, cursorX, cursorY) ? 1.0F : 0.0F) - hoverAmount) *
+          ((isHovered(rowBounds) ? 1.0F : 0.0F) - hoverAmount) *
           blend;
       if (hoverAmount > 0.005F) {
         addRoundedRect(rectangles, rowBounds, palette.primaryContainer, 10.0F,
@@ -4423,33 +4565,38 @@ struct PackageView::Impl {
     std::vector<render::TextItem> text;
     std::vector<render::ImageItem> images;
     const Bounds& panel = layout.infoDialogPanel;
+    const float appear = settings.animations ? infoTransition : 1.0F;
+    const float slide = (1.0F - appear) * 10.0F;
     addRoundedRect(rectangles,
                    {0.0F, 0.0F, static_cast<float>(width),
                     static_cast<float>(height)},
-                   {0.015F, 0.02F, 0.035F}, 0.0F, 0.58F);
+                   {0.015F, 0.02F, 0.035F}, 0.0F, 0.58F * appear);
     addRoundedRect(rectangles,
-                   {panel.x, panel.y + 5.0F, panel.width, panel.height},
-                   {0.025F, 0.025F, 0.04F}, 24.0F, 0.45F);
-    addRoundedRect(rectangles, panel, palette.outline, 24.0F);
+                   {panel.x, panel.y + 5.0F + slide, panel.width, panel.height},
+                   {0.025F, 0.025F, 0.04F}, 24.0F, 0.45F * appear);
+    addRoundedRect(rectangles, {panel.x, panel.y + slide, panel.width, panel.height},
+                   palette.outline, 24.0F, appear);
     addRoundedRect(rectangles,
-                   {panel.x + 1.5F, panel.y + 1.5F, panel.width - 3.0F,
+                   {panel.x + 1.5F, panel.y + 1.5F + slide, panel.width - 3.0F,
                     panel.height - 3.0F},
-                   palette.surface, 22.0F);
+                   palette.surface, 22.0F, appear);
 
     const float inset = 24.0F;
     const float fontSize = static_cast<float>(renderer.fontSize());
     const float maxW = std::max(0.0F, panel.width - inset * 2.0F);
     const float lineH = std::max(18.0F, fontSize * 1.35F);
 
-    drawButton(rectangles, text, images, layout.infoDialogCloseButton, "",
+    Bounds closeBtn = layout.infoDialogCloseButton;
+    closeBtn.y += slide;
+    drawButton(rectangles, text, images, closeBtn, "",
                palette.elevated, palette.outline, palette.text, "close.svg");
 
     // Name
     text.push_back({fitText(infoPackage.name, maxW), panel.x + inset,
-                    panel.y + 52.0F, palette.text});
+                    panel.y + 52.0F + slide, palette.text, appear});
 
     // Description (under name)
-    float y = panel.y + 52.0F + lineH;
+    float y = panel.y + 52.0F + lineH + slide;
     const std::string desc = infoPackage.description.empty()
                                  ? "-"
                                  : infoPackage.description;
@@ -4458,14 +4605,14 @@ struct PackageView::Impl {
     if (nl != std::string::npos) descLine = descLine.substr(0, nl);
     auto descLines = wrappedText(descLine, maxW);
     for (std::size_t i = 0; i < descLines.size() && i < 2; ++i) {
-      text.push_back({descLines[i], panel.x + inset, y, palette.secondaryText});
+      text.push_back({descLines[i], panel.x + inset, y, palette.secondaryText, appear});
       y += lineH;
     }
 
     // separator
-    const float sepY = std::max(y + 6.0F, panel.y + 112.0F);
+    const float sepY = std::max(y + 6.0F, panel.y + 112.0F + slide);
     addRoundedRect(rectangles, {panel.x + inset, sepY, maxW, 1.0F},
-                   palette.outline, 0.5F, 0.75F);
+                   palette.outline, 0.5F, 0.75F * appear);
 
     const pm::Manager infoManager =
         infoPackage.manager != pm::Manager::none ? infoPackage.manager
@@ -4492,13 +4639,18 @@ struct PackageView::Impl {
     float rowY = sepY + 28.0F;
     const float labelW = std::min(maxW * 0.38F, 150.0F);
     for (const Row& row : rows) {
-      text.push_back({row.label, panel.x + inset, rowY, palette.secondaryText});
+      text.push_back({row.label, panel.x + inset, rowY, palette.secondaryText, appear});
       text.push_back({fitText(row.value, maxW - labelW), panel.x + inset + labelW, rowY,
-                      row.color});
+                      row.color, appear});
       rowY += lineH;
       if (rowY > panel.y + panel.height - 24.0F) break;
     }
 
+    // Keep button text/icon opacity consistent with panel fade.
+    // (Most items already carry appear; this is a safe final pass.)
+    for (render::ImageItem& item : images) {
+      if (item.opacity > appear) item.opacity = appear;
+    }
     applyVisualSettings(rectangles);
     renderer.drawOverlay(width, height, rectangles, text, images);
   }
@@ -4566,6 +4718,13 @@ struct PackageView::Impl {
 
   void drawMainScene(int width, int height, const Layout& layout,
                      const Palette& palette) const {
+    const bool sourceDropdownOpen =
+        !settingsOpen && dropdownOpen && dropdownKind == DropdownKind::source;
+    const bool baseHoverBlocked =
+        settingsOpen || packageInfoOpen || infoTransition > 0.005F ||
+        updatesOpen || cacheConfirmOpen || contextMenu.open ||
+        sourceDropdownOpen;
+    hoverInputEnabled = !baseHoverBlocked;
     std::vector<render::RectItem> rectangles;
     std::vector<render::TextItem> text;
     std::vector<render::ImageItem> images;
@@ -4642,13 +4801,12 @@ struct PackageView::Impl {
                  palette.elevated, palette.outline, palette.text, "reload.svg",
                  "updates:reload");
     }
-    if (view != ViewMode::installed) {
-      drawButton(rectangles, text, images, layout.searchButton,
-                 view == ViewMode::updates ? catalog.text("updates.action")
-                                           : catalog.text("search.button"),
-                 palette.primary, palette.primary, palette.onPrimary);
-    }
-    if (view == ViewMode::packages && layout.showClearQueryButton &&
+    drawButton(rectangles, text, images, layout.searchButton,
+               view == ViewMode::updates ? catalog.text("updates.action")
+                                         : catalog.text("search.button"),
+               palette.primary, palette.primary, palette.onPrimary);
+    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+        layout.showClearQueryButton &&
         clearQueryButtonTransition > 0.005F) {
       const float scale = 0.82F + clearQueryButtonTransition * 0.18F;
       const Bounds animatedClearButton{
@@ -4669,7 +4827,8 @@ struct PackageView::Impl {
         query.empty()
             ? 0.0F
             : renderer.measureText(std::string_view(query).substr(0, viewStart));
-    if (view == ViewMode::packages && hasSelection()) {
+    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+        hasSelection()) {
       const std::size_t selectedStart = std::max(viewStart, std::min(selectionAnchor, queryCursor));
       const std::size_t selectedEnd = std::min(viewEnd, std::max(selectionAnchor, queryCursor));
       if (selectedEnd > selectedStart) {
@@ -4689,7 +4848,8 @@ struct PackageView::Impl {
             palette.selection, 5.0F);
       }
     }
-    if (view == ViewMode::packages && settings.animations) {
+    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+        settings.animations) {
       for (const DisappearingGlyph& glyph : disappearingGlyphs) {
         const float progress = glyphTransition(glyph.started);
         if (progress >= 1.0F) {
@@ -4709,10 +4869,6 @@ struct PackageView::Impl {
     }
     if (view == ViewMode::updates) {
       text.push_back({fitText(catalog.text("updates.listTitle"), availableTextWidth),
-                      layout.queryTextX,
-                      layout.queryTextBaseline, palette.secondaryText});
-    } else if (view == ViewMode::installed) {
-      text.push_back({fitText(catalog.text("installed.listTitle"), availableTextWidth),
                       layout.queryTextX,
                       layout.queryTextBaseline, palette.secondaryText});
     } else if (query.empty()) {
@@ -4990,7 +5146,7 @@ struct PackageView::Impl {
     if (scrollbar.height > 0.0F) {
       const bool hovered =
           draggingPackageScrollbar ||
-          contains(scrollbarHoverBounds(layout), cursorX, cursorY);
+          isHovered(scrollbarHoverBounds(layout));
       const float target = hovered ? 1.0F : 0.0F;
       const float blend = settings.animations
                               ? 1.0F - std::exp(-frameDeltaSeconds * 22.0F)
@@ -5034,16 +5190,20 @@ struct PackageView::Impl {
                             layout.firstRowY)},
         packageRectangles, packageText, packageImages);
     if (packageInfoOpen || infoTransition > 0.005F) {
+      hoverInputEnabled = true;
       drawPackageInfo(width, height, layout, palette);
     }
     if (updatesOpen) {
+      hoverInputEnabled = true;
       drawUpdateDialog(width, height, layout, palette);
     }
     if (contextMenu.open || contextMenuTransition > 0.005F) {
+      hoverInputEnabled = contextMenu.open;
       drawContextMenu(width, height, layout, palette);
     }
     if ((dropdownOpen || dropdownTransition > 0.005F) &&
         dropdownKind == DropdownKind::source && !settingsOpen) {
+      hoverInputEnabled = dropdownOpen;
       std::vector<render::RectItem> sourceRects;
       std::vector<render::TextItem> sourceText;
       std::vector<render::ImageItem> sourceImages;
@@ -5079,7 +5239,15 @@ struct PackageView::Impl {
                       static_cast<float>(height)},
                      {0.035F, 0.035F, 0.055F}, 0.0F,
                      0.52F * settingsTransition);
+      hoverInputEnabled = settingsOpen && !cacheConfirmOpen;
+      if (hoverInputEnabled && dropdownOpen) {
+        const DropdownGeometry geometry = dropdownGeometry(layout);
+        if (contains(geometry.panel, cursorX, cursorY)) {
+          hoverInputEnabled = false;
+        }
+      }
       drawSettings(layout, rectangles, text, images, palette);
+      hoverInputEnabled = settingsOpen && dropdownOpen;
       drawDropdown(layout, dropdownRectangles, dropdownText,
                    dropdownImages, palette);
       for (std::size_t index = 1; index < rectangles.size(); ++index) {
@@ -5106,6 +5274,7 @@ struct PackageView::Impl {
       renderer.drawOverlay(width, height, dropdownRectangles, dropdownText,
                            dropdownImages);
       if (cacheConfirmOpen) {
+        hoverInputEnabled = true;
         drawCacheConfirmation(width, height, layout, palette);
       }
       drawSparkParticles(width, height);

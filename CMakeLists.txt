@@ -54,23 +54,58 @@ target_include_directories(flux PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
 )
 
-find_package(OpenGL REQUIRED)
+find_package(Vulkan REQUIRED)
 find_package(glfw3 3.3 REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(Fontconfig REQUIRED)
 find_package(PNG REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
 pkg_check_modules(RSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+
+set(FLUX_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(FLUX_SHADER_HEADERS)
+foreach(FLUX_SHADER
+    text.vert text.frag
+    image.vert image.frag
+    rect.vert rect.frag
+    blur.vert blur.frag)
+  string(REPLACE "." "_" FLUX_SHADER_NAME "${FLUX_SHADER}")
+  set(FLUX_SHADER_SOURCE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/app/render/shaders/${FLUX_SHADER}")
+  set(FLUX_SHADER_HEADER
+      "${FLUX_GENERATED_DIR}/flux_shader_${FLUX_SHADER_NAME}.hpp")
+  add_custom_command(
+    OUTPUT "${FLUX_SHADER_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${FLUX_GENERATED_DIR}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.3
+            --vn "flux_shader_${FLUX_SHADER_NAME}"
+            "${FLUX_SHADER_SOURCE}" -o "${FLUX_SHADER_HEADER}"
+    DEPENDS "${FLUX_SHADER_SOURCE}"
+    COMMENT "Compiling Vulkan shader ${FLUX_SHADER}"
+    VERBATIM)
+  list(APPEND FLUX_SHADER_HEADERS "${FLUX_SHADER_HEADER}")
+endforeach()
+
+target_sources(flux PRIVATE ${FLUX_SHADER_HEADERS})
+target_include_directories(flux PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
+    "${FLUX_GENERATED_DIR}"
+)
 target_link_libraries(flux PRIVATE
-    OpenGL::GL
+    Vulkan::Vulkan
     glfw
     Freetype::Freetype
     Fontconfig::Fontconfig
     PNG::PNG
-    PkgConfig::EPOXY
     PkgConfig::RSVG
 )
+set_source_files_properties(${FLUX_SHADER_HEADERS} PROPERTIES
+    GENERATED TRUE
+)
+add_custom_target(flux_shaders DEPENDS ${FLUX_SHADER_HEADERS})
+add_dependencies(flux flux_shaders)
 target_compile_definitions(flux PRIVATE
     FLUX_ASSET_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/src/assets\"
     FLUX_INSTALL_ASSET_DIR=\"${CMAKE_INSTALL_FULL_DATADIR}/flux/assets\"

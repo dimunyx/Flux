@@ -43,7 +43,7 @@ int main(int argc, char* argv[]) {
     }
 
     core::Window window(1280, 720, "Flux");
-    render::Renderer renderer;
+    render::Renderer renderer(window);
     ui::PackageView packageView(window, renderer, packageManager,
                                 flatpakAvailable);
 
@@ -56,7 +56,7 @@ int main(int argc, char* argv[]) {
       packageView.update(width, height);
       packageView.draw(width, height);
 
-      window.swapBuffers();
+      renderer.present();
     }
   } catch (const std::exception& error) {
     std::cerr << catalog.format("app.error", {{"error", error.what()}}) << '\n';

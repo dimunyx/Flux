@@ -9,8 +9,9 @@
   fontconfig,
   libpng,
   librsvg,
-  libepoxy,
-  libGL,
+  vulkan-headers,
+  vulkan-loader,
+  glslang,
   lld,
   makeWrapper,
   addDriverRunpath,
@@ -32,6 +33,7 @@ stdenv.mkDerivation {
     lld
     makeWrapper
     addDriverRunpath
+    glslang
   ];
 
   buildInputs = [
@@ -40,8 +42,8 @@ stdenv.mkDerivation {
     fontconfig
     libpng
     librsvg
-    libepoxy
-    libGL
+    vulkan-headers
+    vulkan-loader
   ];
 
   cmakeFlags = [
@@ -53,7 +55,7 @@ stdenv.mkDerivation {
   ];
 
   postFixup = ''
-    # libepoxy loads the GL implementation at runtime, so the vendor driver
+    # The Vulkan loader loads the vendor ICD at runtime, so the driver
     # directory has to be reachable through LD_LIBRARY_PATH on NixOS.
     wrapProgram $out/bin/flux \
       --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib

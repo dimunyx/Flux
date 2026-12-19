@@ -57,8 +57,9 @@
               fontconfig
               libpng
               librsvg
-              libepoxy
-              libGL
+              vulkan-headers
+              vulkan-loader
+              glslang
             ];
 
             shellHook = ''

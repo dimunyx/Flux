@@ -23,9 +23,9 @@ Flux is a lightweight Linux software center with a native desktop interface. It 
 
 ## Requirements
 
-- Linux with OpenGL 4.6 support.
+- Linux with a Vulkan 1.3 compatible graphics driver.
 - CMake 3.28+ and a C++26 compiler (Clang recommended; GCC supported).
-- OpenGL development files, GLFW 3.3+, FreeType, Fontconfig, libpng, librsvg, libepoxy, and pkg-config.
+- Vulkan development files, `glslangValidator`, GLFW 3.3+, FreeType, Fontconfig, libpng, librsvg, and pkg-config.
 - For package operations: `pacman` or `dnf`, plus Polkit (`pkexec`).
 - DNF4 additionally requires `dnf-plugins-core`.
 - Optional: [`just`](https://just.systems/) and [Nix](https://nixos.org/) with flakes enabled.
@@ -35,16 +35,16 @@ Flux is a lightweight Linux software center with a native desktop interface. It 
 Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel cmake clang glfw-x11 freetype2 fontconfig libpng librsvg libepoxy pkgconf
+sudo pacman -S --needed base-devel cmake clang glfw freetype2 fontconfig libpng librsvg vulkan-headers vulkan-icd-loader glslang pkgconf
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install clang cmake make glfw-devel freetype-devel fontconfig-devel libpng-devel librsvg2-devel libepoxy-devel libglvnd-devel pkgconf-pkg-config
+sudo dnf install clang cmake make glfw-devel freetype-devel fontconfig-devel libpng-devel librsvg2-devel vulkan-loader-devel glslang pkgconf-pkg-config
 ```
 
-The GLFW package name may differ depending on your window-system backend.
+The GLFW package name may differ depending on your window-system backend. Install a Vulkan 1.3 driver for your GPU (for example `vulkan-radeon`, `vulkan-intel`, or `nvidia-utils` on Arch Linux).
 
 ## Build and run
 
