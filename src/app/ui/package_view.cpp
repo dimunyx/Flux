@@ -1065,6 +1065,348 @@ std::string iconPath(std::string_view filename) {
   return std::string(FLUX_INSTALL_ASSET_DIR) + "/" + relative;
 }
 
+std::string lowercaseAscii(std::string_view value) {
+  std::string result(value);
+  std::transform(result.begin(), result.end(), result.begin(),
+                 [](unsigned char character) {
+                   return static_cast<char>(std::tolower(character));
+                 });
+  return result;
+}
+
+std::string desktopExecutableName(std::string_view command) {
+  while (!command.empty() &&
+         std::isspace(static_cast<unsigned char>(command.front()))) {
+    command.remove_prefix(1);
+  }
+  if (command.empty()) {
+    return {};
+  }
+  std::string token;
+  if (command.front() == '"') {
+    const std::size_t end = command.find('"', 1);
+    token = std::string(command.substr(
+        1, end == std::string_view::npos ? command.size() - 1 : end - 1));
+  } else {
+    const std::size_t end = command.find_first_of(" \t\r\n");
+    token = std::string(command.substr(0, end));
+  }
+  const std::size_t slash = token.find_last_of('/');
+  return slash == std::string::npos ? token : token.substr(slash + 1);
+}
+
+void addDesktopTokens(const std::string& stem,
+                      std::unordered_map<std::string, std::string>& aliases,
+                      const std::string& icon) {
+  std::string token;
+  const auto flush = [&] {
+    if (token.size() >= 4 && token != "org" && token != "com" &&
+        token != "net" && token != "io" && token != "github" &&
+        token != "desktop" && token != "electron" && token != "gtk") {
+      aliases.emplace(token, icon);
+    }
+    token.clear();
+  };
+  for (const char character : stem) {
+    if (std::isalnum(static_cast<unsigned char>(character)) != 0) {
+      token.push_back(static_cast<char>(
+          std::tolower(static_cast<unsigned char>(character))));
+    } else {
+      flush();
+    }
+  }
+  flush();
+}
+
+int iconPathScore(const std::filesystem::path& path) {
+  const std::string lower = lowercaseAscii(path.string());
+  int score = path.extension() == ".svg" ? 1200 : 0;
+  if (lower.find("symbolic") != std::string::npos) {
+    score -= 2000;
+  }
+  if (lower.find("@2x") != std::string::npos) {
+    score += 32;
+  }
+  for (const auto& part : path) {
+    const std::string component = part.string();
+    const std::size_t separator = component.find('x');
+    if (separator == std::string::npos || separator == 0 ||
+        separator + 1 >= component.size()) {
+      continue;
+    }
+    bool numeric = true;
+    for (std::size_t index = 0; index < component.size(); ++index) {
+      if (index == separator) {
+        continue;
+      }
+      if (std::isdigit(static_cast<unsigned char>(component[index])) == 0) {
+        numeric = false;
+        break;
+      }
+    }
+    if (numeric) {
+      score += std::atoi(component.substr(0, separator).c_str());
+      break;
+    }
+  }
+  return score;
+}
+
+class ApplicationIconResolver {
+ public:
+  std::string resolve(const pm::Package& package) const {
+    build();
+    const std::string cacheKey = package.identifier + "\x1f" + package.name;
+    const auto cached = packageCache.find(cacheKey);
+    if (cached != packageCache.end()) {
+      return cached->second;
+    }
+
+    std::string icon = lookupIconFor(package.identifier);
+    if (icon.empty()) {
+      icon = lookupIconFor(package.name);
+    }
+    packageCache.emplace(cacheKey, icon);
+    return icon;
+  }
+
+ private:
+  std::string lookupIconFor(const std::string& key) const {
+    if (key.empty()) {
+      return {};
+    }
+    const std::string lower = lowercaseAscii(key);
+    const auto exact = exactDesktopIcons.find(lower);
+    if (exact != exactDesktopIcons.end()) {
+      const std::string icon = resolveIconReference(exact->second);
+      if (!icon.empty()) {
+        return icon;
+      }
+    }
+    const auto alias = aliasDesktopIcons.find(lower);
+    if (alias != aliasDesktopIcons.end()) {
+      const std::string icon = resolveIconReference(alias->second);
+      if (!icon.empty()) {
+        return icon;
+      }
+    }
+    return resolveIconReference(key);
+  }
+
+  std::string resolveIconReference(const std::string& reference) const {
+    if (reference.empty()) {
+      return {};
+    }
+    const std::filesystem::path direct(reference);
+    if (direct.is_absolute()) {
+      std::error_code error;
+      if (std::filesystem::is_regular_file(direct, error)) {
+        const std::string extension =
+            lowercaseAscii(direct.extension().string());
+        if (extension == ".png" || extension == ".svg") {
+          return direct.string();
+        }
+      }
+    }
+    const std::string lower = lowercaseAscii(reference);
+    const auto cached = iconFiles.find(lower);
+    if (cached != iconFiles.end()) {
+      return cached->second;
+    }
+
+    std::string bestPath;
+    int bestScore = -1000000;
+    std::array<std::string, 2> names{reference};
+    std::size_t nameCount = 1;
+    if (lower != reference) {
+      names[nameCount++] = lower;
+    }
+    for (const std::filesystem::path& directory : iconDirectories) {
+      for (std::size_t index = 0; index < nameCount; ++index) {
+        for (const char* extension : {".svg", ".png"}) {
+          const std::filesystem::path candidate =
+              directory / (names[index] + extension);
+          std::error_code error;
+          if (!std::filesystem::is_regular_file(candidate, error)) {
+            continue;
+          }
+          const int score = iconPathScore(candidate);
+          if (score > bestScore) {
+            bestScore = score;
+            bestPath = candidate.string();
+          }
+        }
+      }
+    }
+    iconFiles.emplace(lower, bestPath);
+    return bestPath;
+  }
+
+  void addDesktopFile(const std::filesystem::path& path) const {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      return;
+    }
+    std::string line;
+    bool inDesktopEntry = false;
+    bool sawSection = false;
+    std::string icon;
+    std::string exec;
+    std::string tryExec;
+    while (std::getline(input, line)) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      if (!line.empty() && line.front() == '[') {
+        sawSection = true;
+        inDesktopEntry = line == "[Desktop Entry]";
+        continue;
+      }
+      if (sawSection && !inDesktopEntry) {
+        continue;
+      }
+      if (line.starts_with("Icon=")) {
+        icon = line.substr(5);
+      } else if (line.starts_with("Exec=")) {
+        exec = line.substr(5);
+      } else if (line.starts_with("TryExec=")) {
+        tryExec = line.substr(8);
+      }
+    }
+    if (icon.empty()) {
+      return;
+    }
+    const std::string stem = path.stem().string();
+    const std::string lowerStem = lowercaseAscii(stem);
+    exactDesktopIcons.emplace(lowerStem, icon);
+    if (!exec.empty()) {
+      exactDesktopIcons.emplace(lowercaseAscii(desktopExecutableName(exec)),
+                                icon);
+    }
+    if (!tryExec.empty()) {
+      exactDesktopIcons.emplace(lowercaseAscii(desktopExecutableName(tryExec)),
+                                icon);
+    }
+    addDesktopTokens(stem, aliasDesktopIcons, icon);
+  }
+
+  void collectIconDirectory(const std::filesystem::path& directory) const {
+    std::error_code error;
+    if (std::filesystem::is_directory(directory, error)) {
+      iconDirectories.push_back(directory);
+    }
+  }
+
+  void indexIconThemeRoot(const std::filesystem::path& root) const {
+    std::error_code error;
+    if (!std::filesystem::is_directory(root, error)) {
+      return;
+    }
+    collectIconDirectory(root);
+    collectIconDirectory(root / "apps");
+    collectIconDirectory(root / "pixmaps");
+    std::filesystem::directory_iterator iterator(
+        root, std::filesystem::directory_options::skip_permission_denied,
+        error);
+    const std::filesystem::directory_iterator end;
+    for (; !error && iterator != end; iterator.increment(error)) {
+      std::error_code entryError;
+      if (!iterator->is_directory(entryError)) {
+        continue;
+      }
+      const std::filesystem::path theme = iterator->path();
+      collectIconDirectory(theme / "apps");
+      std::error_code sizeError;
+      std::filesystem::directory_iterator sizes(
+          theme, std::filesystem::directory_options::skip_permission_denied,
+          sizeError);
+      const std::filesystem::directory_iterator sizesEnd;
+      for (; !sizeError && sizes != sizesEnd; sizes.increment(sizeError)) {
+        std::error_code subError;
+        if (sizes->is_directory(subError)) {
+          collectIconDirectory(sizes->path() / "apps");
+        }
+      }
+    }
+  }
+
+  void build() const {
+    if (built) {
+      return;
+    }
+    built = true;
+    const auto homePath = []() -> std::filesystem::path {
+      const char* home = std::getenv("HOME");
+      return home != nullptr && home[0] != '\0' ? std::filesystem::path(home)
+                                                 : std::filesystem::path{};
+    };
+    std::vector<std::filesystem::path> dataDirectories;
+    if (const char* xdgDataHome = std::getenv("XDG_DATA_HOME");
+        xdgDataHome != nullptr && xdgDataHome[0] != '\0') {
+      dataDirectories.emplace_back(xdgDataHome);
+    } else if (!homePath().empty()) {
+      dataDirectories.push_back(homePath() / ".local" / "share");
+    }
+    if (const char* xdgDataDirs = std::getenv("XDG_DATA_DIRS");
+        xdgDataDirs != nullptr && xdgDataDirs[0] != '\0') {
+      std::istringstream stream(xdgDataDirs);
+      std::string entry;
+      while (std::getline(stream, entry, ':')) {
+        if (!entry.empty()) {
+          dataDirectories.emplace_back(entry);
+        }
+      }
+    } else {
+      dataDirectories.emplace_back("/usr/local/share");
+      dataDirectories.emplace_back("/usr/share");
+    }
+    dataDirectories.emplace_back("/var/lib/flatpak/exports/share");
+    if (!homePath().empty()) {
+      dataDirectories.push_back(homePath() / ".local" / "share" /
+                                "flatpak" / "exports" / "share");
+    }
+
+    for (const std::filesystem::path& directory : dataDirectories) {
+      const std::filesystem::path applications = directory / "applications";
+      std::error_code error;
+      if (!std::filesystem::is_directory(applications, error)) {
+        continue;
+      }
+      std::filesystem::directory_iterator iterator(
+          applications,
+          std::filesystem::directory_options::skip_permission_denied, error);
+      const std::filesystem::directory_iterator end;
+      for (; !error && iterator != end; iterator.increment(error)) {
+        std::error_code entryError;
+        if (!iterator->is_regular_file(entryError) ||
+            iterator->path().extension() != ".desktop") {
+          continue;
+        }
+        addDesktopFile(iterator->path());
+      }
+    }
+
+    std::vector<std::filesystem::path> iconRoots;
+    for (const std::filesystem::path& directory : dataDirectories) {
+      iconRoots.push_back(directory / "icons");
+    }
+    iconRoots.emplace_back("/usr/share/pixmaps");
+    if (!homePath().empty()) {
+      iconRoots.push_back(homePath() / ".icons");
+    }
+    for (const std::filesystem::path& root : iconRoots) {
+      indexIconThemeRoot(root);
+    }
+  }
+
+  mutable bool built = false;
+  mutable std::unordered_map<std::string, std::string> exactDesktopIcons;
+  mutable std::unordered_map<std::string, std::string> aliasDesktopIcons;
+  mutable std::unordered_map<std::string, std::string> iconFiles;
+  mutable std::vector<std::filesystem::path> iconDirectories;
+  mutable std::unordered_map<std::string, std::string> packageCache;
+};
+
 void addRoundedRect(std::vector<render::RectItem>& rectangles, const Bounds& bounds,
                     std::array<float, 3> color, float radius,
                     float opacity = 1.0F) {
@@ -1213,6 +1555,8 @@ struct PackageView::Impl {
   float packageListTransition = 1.0F;
   float settingsTransition = 0.0F;
   float dropdownTransition = 0.0F;
+  float reloadSpinAngle = 0.0F;
+  float reloadSpinMinimum = 0.0F;
   float clearQueryButtonTransition = 0.0F;
   float fontSizeTransition = 1.0F;
   double dropdownScrollRemainder = 0.0;
@@ -1245,8 +1589,10 @@ struct PackageView::Impl {
   mutable bool hoverInputEnabled = true;
   std::vector<pm::Package> packages;
   std::vector<pm::Package> installedPackages;
+  std::vector<pm::Package> updatePackages;
   std::vector<pm::Package> savedPackages;
   std::string savedPackagesQuery;
+  mutable ApplicationIconResolver applicationIcons;
   std::vector<render::FontFace> fontFaces;
   std::vector<std::string> fontFamilies;
   std::vector<render::FontFace> dropdownChoices;
@@ -1475,7 +1821,8 @@ struct PackageView::Impl {
                   contains(layout.resetSettingsButton, cursorX, cursorY);
       }
     } else if (!packageInfoOpen) {
-      text = (view == ViewMode::packages || view == ViewMode::installed) &&
+      text = (view == ViewMode::packages || view == ViewMode::installed ||
+              view == ViewMode::updates) &&
              contains(layout.searchField, cursorX, cursorY);
       pointer = contains(layout.packagesButton, cursorX, cursorY) ||
                 contains(layout.settingsButton, cursorX, cursorY) ||
@@ -1488,7 +1835,8 @@ struct PackageView::Impl {
                  contains(layout.reloadButton, cursorX, cursorY)) ||
                 contains(layout.searchButton, cursorX, cursorY) ||
                 ((view == ViewMode::packages ||
-                  view == ViewMode::installed) &&
+                  view == ViewMode::installed ||
+                  view == ViewMode::updates) &&
                  layout.showClearQueryButton &&
                  clearQueryButtonTransition > 0.005F &&
                  contains(layout.clearQueryButton, cursorX, cursorY));
@@ -1559,13 +1907,16 @@ struct PackageView::Impl {
     return packageManager == pm::Manager::pacman && aurAvailable;
   }
 
-  void resetAfterSourceChange() {
+  void resetAfterSourceChange(bool keepSourceMenu = false) {
     contextMenu.open = false;
-    sourceMenuOpen = false;
-    sourceSubmenuOpen = false;
+    if (!keepSourceMenu) {
+      sourceMenuOpen = false;
+      sourceSubmenuOpen = false;
+    }
     packages.clear();
     savedPackages.clear();
     installedPackages.clear();
+    updatePackages.clear();
     packageAppearanceStarts.clear();
     packageListExiting = false;
     scrollOffset = scrollPosition = 0.0F;
@@ -1581,7 +1932,7 @@ struct PackageView::Impl {
     }
   }
 
-  void setPackageSource(bool flatpak) {
+  void setPackageSource(bool flatpak, bool keepSourceMenu = false) {
     if (busy()) {
       return;
     }
@@ -1597,10 +1948,10 @@ struct PackageView::Impl {
     useFlatpak = flatpak;
     settings.flatpakSource = flatpak;
     persistSettings();
-    resetAfterSourceChange();
+    resetAfterSourceChange(keepSourceMenu);
   }
 
-  void setSystemSource(bool aur) {
+  void setSystemSource(bool aur, bool keepSourceMenu = false) {
     if (busy()) {
       return;
     }
@@ -1615,7 +1966,7 @@ struct PackageView::Impl {
     settings.aurSource = aur;
     settings.flatpakSource = false;
     persistSettings();
-    resetAfterSourceChange();
+    resetAfterSourceChange(keepSourceMenu);
   }
 
   bool busy() const {
@@ -1717,7 +2068,8 @@ struct PackageView::Impl {
   }
 
   void syncQueryGlyphs() {
-    const std::string placeholder = catalog.text("search.placeholder");
+    const std::string placeholder = catalog.text(
+        view == ViewMode::updates ? "updates.placeholder" : "search.placeholder");
     const std::vector<std::string> target = splitCodepoints(
         query.empty() ? std::string_view(placeholder) : std::string_view(query));
     if (!settings.animations) {
@@ -1837,6 +2189,36 @@ struct PackageView::Impl {
     }
   }
 
+  void applyUpdatesFilter(bool updateStatus, bool resetAppearance) {
+    packages.clear();
+    packages.reserve(updatePackages.size());
+    for (const pm::Package& package : updatePackages) {
+      if (packageMatchesInstalledQuery(package, query)) {
+        packages.push_back(package);
+      }
+    }
+    if (resetAppearance) {
+      packageAppearanceStarts.clear();
+    }
+    packageListExiting = false;
+    packageListTransition = 1.0F;
+    scrollOffset = 0.0F;
+    scrollPosition = 0.0F;
+    if (updateStatus) {
+      if (updatePackages.empty()) {
+        status = catalog.text("updates.none");
+      } else if (packages.empty()) {
+        status = catalog.text("updates.noMatches");
+      } else if (!query.empty()) {
+        status = catalog.format("updates.foundQuery",
+                                {{"count", std::to_string(packages.size())}});
+      } else {
+        status = catalog.format("updates.found",
+                                {{"count", std::to_string(packages.size())}});
+      }
+    }
+  }
+
   void queryChanged() {
     syncQueryGlyphs();
     lastCaretActivity = std::chrono::steady_clock::now();
@@ -1849,6 +2231,18 @@ struct PackageView::Impl {
         scrollPosition = 0.0F;
       } else {
         applyInstalledFilter(true, false);
+      }
+      return;
+    }
+    if (view == ViewMode::updates) {
+      if (searchTask.valid()) {
+        packages.clear();
+        packageAppearanceStarts.clear();
+        packageListExiting = false;
+        scrollOffset = 0.0F;
+        scrollPosition = 0.0F;
+      } else {
+        applyUpdatesFilter(true, false);
       }
       return;
     }
@@ -1972,10 +2366,13 @@ struct PackageView::Impl {
 
   static void onCharacter(GLFWwindow* window, unsigned int codepoint) {
     Impl* self = fromWindow(window);
-    if (self == nullptr || self->settingsOpen ||
-        (self->view != ViewMode::packages && self->view != ViewMode::installed) ||
-        !self->searchFocused || self->cacheConfirmOpen || self->packageInfoOpen ||
-        self->infoTransition > 0.005F || codepoint < 32 ||
+    if (self == nullptr || !self->searchFocused ||
+        !(self->view == ViewMode::packages ||
+          self->view == ViewMode::installed ||
+          self->view == ViewMode::updates) ||
+        self->settingsOpen || self->updatesOpen || self->cacheConfirmOpen ||
+        self->packageInfoOpen || self->infoTransition > 0.005F ||
+        self->contextMenu.open || self->dropdownOpen || codepoint < 32 ||
         (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint > 0x10FFFF ||
         (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
       return;
@@ -2019,7 +2416,8 @@ struct PackageView::Impl {
         self->settingsOpen = false;
         self->activeSlider = SliderKind::none;
       } else if ((self->view == ViewMode::packages ||
-                  self->view == ViewMode::installed) &&
+                  self->view == ViewMode::installed ||
+                  self->view == ViewMode::updates) &&
                  self->searchFocused && !self->query.empty()) {
         self->clearQuery();
       } else if (self->view != ViewMode::packages) {
@@ -2061,7 +2459,9 @@ struct PackageView::Impl {
         return;
       }
     }
-    if (self->settingsOpen || !self->searchFocused) {
+    if (self->settingsOpen || self->updatesOpen || self->cacheConfirmOpen ||
+        self->packageInfoOpen || self->infoTransition > 0.005F ||
+        self->contextMenu.open || self->dropdownOpen || !self->searchFocused) {
       return;
     }
 
@@ -2163,6 +2563,10 @@ struct PackageView::Impl {
       self->selectionAnchor = std::string::npos;
       if (self->view == ViewMode::installed) {
         self->startInstalledSearch();
+      } else if (self->view == ViewMode::updates) {
+        if (!self->searchTask.valid()) {
+          self->applyUpdatesFilter(true, false);
+        }
       } else {
         self->startSearch();
       }
@@ -2176,6 +2580,9 @@ struct PackageView::Impl {
     }
     if (self->contextMenu.open) {
       self->contextMenu.open = false;
+      return;
+    }
+    if (self->updatesOpen || self->cacheConfirmOpen) {
       return;
     }
     if (self->packageInfoOpen || self->infoTransition > 0.005F) {
@@ -2213,7 +2620,7 @@ struct PackageView::Impl {
       }
       return;
     }
-    if (self->settingsOpen || self->packages.empty()) {
+    if (self->settingsOpen || self->dropdownOpen || self->packages.empty()) {
       return;
     }
     const float maxOffset = static_cast<float>(std::max(
@@ -2260,6 +2667,7 @@ struct PackageView::Impl {
   void startUpdateSearch() {
     if (searchTask.valid() || !hasManager()) return;
     beginPackageListExit();
+    updatePackages.clear();
     pendingView = ViewMode::updates;
     const pm::Manager manager = activeManager();
     status = catalog.text("updates.searching");
@@ -2302,7 +2710,8 @@ struct PackageView::Impl {
     packageAppearanceStarts.clear();
     view = ViewMode::updates;
     scrollOffset = scrollPosition = 0.0F;
-    searchFocused = false;
+    searchFocused = true;
+    syncQueryGlyphs();
     startUpdateSearch();
   }
 
@@ -2320,6 +2729,7 @@ struct PackageView::Impl {
     view = ViewMode::installed;
     scrollOffset = scrollPosition = 0.0F;
     searchFocused = true;
+    syncQueryGlyphs();
     startInstalledSearch();
   }
 
@@ -2338,6 +2748,7 @@ struct PackageView::Impl {
     packageListExiting = false;
     scrollOffset = scrollPosition = 0.0F;
     searchFocused = true;
+    syncQueryGlyphs();
     if (!sameQuery) {
       status = query.empty() ? catalog.text("status.enterQuery")
                              : catalog.text("status.pressSearch");
@@ -2624,6 +3035,11 @@ struct PackageView::Impl {
         applyInstalledFilter(true, true);
         return;
       }
+      if (completedView == ViewMode::updates) {
+        updatePackages = std::move(results);
+        applyUpdatesFilter(true, true);
+        return;
+      }
       packages = std::move(results);
       packageAppearanceStarts.clear();
       packageListExiting = false;
@@ -2632,11 +3048,6 @@ struct PackageView::Impl {
       scrollPosition = 0.0F;
       switch (view) {
         case ViewMode::updates:
-          status = packages.empty()
-                       ? catalog.text("updates.none")
-                       : catalog.format("updates.found",
-                            {{"count", std::to_string(packages.size())}});
-          break;
         case ViewMode::installed:
           break;
         case ViewMode::packages:
@@ -3007,9 +3418,10 @@ struct PackageView::Impl {
         std::clamp(parent.panel.width * 0.72F, 140.0F, 190.0F);
     const float rightEdge =
         layout.resultsPanel.x + layout.resultsPanel.width - 8.0F;
-    float panelX = parent.panel.x + parent.panel.width + 8.0F;
+    const float gap = 4.0F;
+    float panelX = parent.panel.x + parent.panel.width + gap;
     if (panelX + panelWidth > rightEdge) {
-      panelX = parent.panel.x - panelWidth - 8.0F;
+      panelX = parent.panel.x - panelWidth - gap;
     }
     panelX = std::clamp(panelX, 8.0F,
                         std::max(8.0F, rightEdge - panelWidth));
@@ -3024,16 +3436,16 @@ struct PackageView::Impl {
           return;
         }
         if (choiceIndex == 1) {
-          setPackageSource(true);
+          setPackageSource(true, true);
           sourceSubmenuOpen = false;
         } else if (aurSubmenuAvailable()) {
           const bool wasFlatpak = useFlatpak;
           if (wasFlatpak) {
-            setPackageSource(false);
+            setPackageSource(false, true);
           }
           sourceSubmenuOpen = wasFlatpak ? true : !sourceSubmenuOpen;
         } else {
-          setPackageSource(false);
+          setPackageSource(false, true);
           sourceSubmenuOpen = false;
         }
         // keep menu open so the glider slide is visible; user can close via X/right-click/outside.
@@ -3075,11 +3487,11 @@ struct PackageView::Impl {
     if (index < 0 || index > 1 || busy()) {
       return;
     }
-    setSystemSource(index == 1);
+    setSystemSource(index == 1, true);
     showPackagesClose = true;
     sourceMenuOpen = true;
     dropdownOpen = true;
-    sourceSubmenuOpen = false;
+    sourceSubmenuOpen = true;
   }
 
   void moveDropdownHighlight(int delta) {
@@ -3276,55 +3688,6 @@ struct PackageView::Impl {
       return;
     }
 
-    if (showPackagesClose && contains(layout.packagesCloseButton, cursorX, cursorY)) {
-      triggerButtonPress(layout.packagesCloseButton);
-      showPackagesClose = false;
-      sourceMenuOpen = false;
-      sourceSubmenuOpen = false;
-      dropdownOpen = false;
-      return;
-    }
-    if (contains(layout.packagesButton, cursorX, cursorY)) {
-      triggerButtonPress(layout.packagesButton);
-      if (showPackagesClose) {
-        showPackagesClose = false;
-        sourceMenuOpen = false;
-        sourceSubmenuOpen = false;
-        dropdownOpen = false;
-      }
-      showPackages();
-      return;
-    }
-
-    if (hasManager() &&
-        contains(layout.installedButton, cursorX, cursorY)) {
-      triggerButtonPress(layout.installedButton);
-      showInstalled();
-      return;
-    }
-
-    if (hasManager() &&
-        contains(layout.updatesButton, cursorX, cursorY)) {
-      triggerButtonPress(layout.updatesButton);
-      showUpdates();
-      return;
-    }
-
-    if (contains(layout.settingsButton, cursorX, cursorY)) {
-      triggerButtonPress(layout.settingsButton);
-      contextMenu.open = false;
-      settingsOpen = !settingsOpen;
-      dropdownOpen = false;
-      sourceSubmenuOpen = false;
-      sourceMenuOpen = false;
-      showPackagesClose = false;
-      searchFocused = false;
-      settingsStatus.clear();
-      return;
-    }
-
-
-
     if (settingsOpen) {
       if (contains(layout.appearanceTab, cursorX, cursorY)) {
         if (settingsCategory != SettingsCategory::appearance) categoryTransition = 0.0F;
@@ -3369,31 +3732,25 @@ struct PackageView::Impl {
           return;
         }
         if (dropdownKind == DropdownKind::source) {
-          if (contains(layout.packagesButton, cursorX, cursorY)) {
-            dropdownOpen = false;
-            sourceMenuOpen = false;
-            sourceSubmenuOpen = false;
-            showPackagesClose = false;
-            return;
-          }
           dropdownOpen = false;
           sourceMenuOpen = false;
           sourceSubmenuOpen = false;
           showPackagesClose = false;
-        } else {
-          const Bounds& trigger =
-              dropdownKind == DropdownKind::fontFamily
-                  ? layout.fontFamilyButton
-                  : dropdownKind == DropdownKind::fontStyle
-                        ? layout.fontStyleButton
-                  : dropdownKind == DropdownKind::language ? layout.languageButton
-                                                           : layout.themeButton;
-          if (contains(trigger, cursorX, cursorY)) {
-            dropdownOpen = false;
-            return;
-          }
-          dropdownOpen = false;
+          return;
         }
+        const Bounds& trigger =
+            dropdownKind == DropdownKind::fontFamily
+                ? layout.fontFamilyButton
+                : dropdownKind == DropdownKind::fontStyle
+                      ? layout.fontStyleButton
+                : dropdownKind == DropdownKind::language ? layout.languageButton
+                                                         : layout.themeButton;
+        if (contains(trigger, cursorX, cursorY)) {
+          dropdownOpen = false;
+          return;
+        }
+        dropdownOpen = false;
+        return;
       }
       if (settingsCategory == SettingsCategory::appearance) {
         if (contains(layout.fontSizeSlider, cursorX, cursorY)) {
@@ -3486,7 +3843,58 @@ struct PackageView::Impl {
       return;
     }
 
-    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+    if (showPackagesClose && contains(layout.packagesCloseButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.packagesCloseButton);
+      showPackagesClose = false;
+      sourceMenuOpen = false;
+      sourceSubmenuOpen = false;
+      dropdownOpen = false;
+      return;
+    }
+    if (contains(layout.packagesButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.packagesButton);
+      if (showPackagesClose) {
+        showPackagesClose = false;
+        sourceMenuOpen = false;
+        sourceSubmenuOpen = false;
+        dropdownOpen = false;
+      }
+      showPackages();
+      return;
+    }
+
+    if (hasManager() &&
+        contains(layout.installedButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.installedButton);
+      showInstalled();
+      return;
+    }
+
+    if (hasManager() &&
+        contains(layout.updatesButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.updatesButton);
+      showUpdates();
+      return;
+    }
+
+    if (contains(layout.settingsButton, cursorX, cursorY)) {
+      triggerButtonPress(layout.settingsButton);
+      contextMenu.open = false;
+      settingsOpen = !settingsOpen;
+      dropdownOpen = false;
+      sourceSubmenuOpen = false;
+      sourceMenuOpen = false;
+      showPackagesClose = false;
+      searchFocused = false;
+      settingsStatus.clear();
+      return;
+    }
+
+
+
+
+    if ((view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         layout.showClearQueryButton && clearQueryButtonTransition > 0.5F &&
         contains(layout.clearQueryButton, cursorX, cursorY)) {
       triggerButtonPress(layout.clearQueryButton);
@@ -3494,7 +3902,8 @@ struct PackageView::Impl {
       clearQuery();
       return;
     }
-    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+    if ((view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         contains(layout.searchField, cursorX, cursorY)) {
       searchFocused = true;
       queryCursor = queryPositionAtCursor(layout.queryTextWidth, layout.queryTextX);
@@ -3506,6 +3915,7 @@ struct PackageView::Impl {
     if (view == ViewMode::updates &&
         contains(layout.reloadButton, cursorX, cursorY)) {
       triggerButtonPress(layout.reloadButton);
+      reloadSpinMinimum = 0.65F;
       searchFocused = false;
       startUpdateSearch();
       return;
@@ -3656,15 +4066,22 @@ struct PackageView::Impl {
     if (rightMouseDown && !rightMouseWasDown) {
       if (contextMenu.open) {
         contextMenu.open = false;
-      } else {
+      } else if (!settingsOpen && !updatesOpen && !cacheConfirmOpen &&
+                 !packageInfoOpen && infoTransition <= 0.005F &&
+                 !dropdownOpen) {
         openContextMenu(framebufferWidth, framebufferHeight);
       }
     }
     rightMouseWasDown = rightMouseDown;
     if (draggingSearchSelection) {
-      if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
-        const Layout layout = makeLayout(framebufferWidth, framebufferHeight,
-                                         renderer, settings.compactList);
+      if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS &&
+          !settingsOpen && !updatesOpen && !cacheConfirmOpen &&
+          !packageInfoOpen && infoTransition <= 0.005F &&
+          !contextMenu.open && !dropdownOpen) {
+        const Layout layout = makeLayout(
+            framebufferWidth, framebufferHeight, renderer,
+            settings.compactList, view == ViewMode::updates,
+            !settingsOpen && sourceSwitcherAvailable());
         queryCursor = queryPositionAtCursor(
             layout.queryTextWidth,
             layout.queryTextX);
@@ -3674,7 +4091,9 @@ struct PackageView::Impl {
     }
     if (draggingPackageScrollbar) {
       if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS &&
-          !settingsOpen) {
+          !settingsOpen && !updatesOpen && !cacheConfirmOpen &&
+          !packageInfoOpen && infoTransition <= 0.005F &&
+          !contextMenu.open && !dropdownOpen) {
         const Layout layout = makeLayout(framebufferWidth, framebufferHeight,
                                          renderer, settings.compactList);
         setScrollFromCursor(layout);
@@ -3690,6 +4109,26 @@ struct PackageView::Impl {
     frameDeltaSeconds = std::clamp(
         std::chrono::duration<float>(now - lastUpdateTime).count(), 0.0F, 0.05F);
     lastUpdateTime = now;
+    {
+      constexpr float fullTurn = 6.28318530718F;
+      const bool updateSearchActive =
+          view == ViewMode::updates && searchTask.valid() &&
+          pendingView == ViewMode::updates;
+      if (reloadSpinMinimum > 0.0F || updateSearchActive) {
+        reloadSpinAngle += frameDeltaSeconds * 8.5F;
+        if (reloadSpinAngle >= fullTurn) {
+          reloadSpinAngle -= fullTurn;
+        }
+        reloadSpinMinimum = std::max(
+            0.0F, reloadSpinMinimum - frameDeltaSeconds);
+      } else if (reloadSpinAngle > 0.0F) {
+        reloadSpinAngle =
+            std::min(fullTurn, reloadSpinAngle + frameDeltaSeconds * 8.5F);
+        if (fullTurn - reloadSpinAngle <= 0.01F) {
+          reloadSpinAngle = 0.0F;
+        }
+      }
+    }
     if (packageListExiting) {
       const float exitDuration = std::clamp(
           frameDeltaSeconds * 6.0F, 0.07F, 0.13F);
@@ -3749,7 +4188,8 @@ struct PackageView::Impl {
     }
     const float clearBlend = 1.0F - std::exp(-frameDeltaSeconds * 22.0F);
     const bool clearButtonVisible =
-        (view == ViewMode::packages || view == ViewMode::installed) &&
+        (view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         !query.empty() && framebufferWidth > 0 &&
         framebufferHeight > 0 &&
         makeLayout(framebufferWidth, framebufferHeight, renderer,
@@ -3880,7 +4320,8 @@ struct PackageView::Impl {
                   std::array<float, 3> textColor,
                   std::string icon = {},
                   std::string interactionId = {},
-                  float opacity = 1.0F) const {
+                  float opacity = 1.0F,
+                  float iconRotation = 0.0F) const {
     const std::size_t rectangleStart = rectangles.size();
     const std::size_t textStart = text.size();
     const std::size_t imageStart = images.size();
@@ -3961,6 +4402,7 @@ struct PackageView::Impl {
         image.tint = textColor;
         image.themed = true;
       }
+      image.rotation = iconRotation;
       images.push_back(std::move(image));
       contentX += iconSize + gap;
     }
@@ -4247,14 +4689,24 @@ struct PackageView::Impl {
            currentChoice ? palette.primary : palette.text,
            dropdownTransition});
       if (submenuArrow) {
-        const std::string arrow = "\xE2\x80\xBA";
-        text.push_back(
-            {arrow,
-             rowBounds.x + rowBounds.width - renderer.measureText(arrow) - 12.0F,
-             baseline,
-             currentChoice || sourceSubmenuOpen ? palette.primary
-                                                : palette.secondaryText,
-             dropdownTransition});
+        const float arrowSize =
+            std::min({20.0F, geometry.rowHeight * 0.58F,
+                      18.0F * settings.iconScale});
+        const float arrowAngle =
+            (1.0F - std::clamp(sourceSubmenuTransition, 0.0F, 1.0F)) *
+            3.14159265358979323846F;
+        const float arrowX =
+            rowBounds.x + rowBounds.width - arrowSize - 12.0F;
+        const float arrowY =
+            rowBounds.y + (rowBounds.height - arrowSize) * 0.5F;
+        render::ImageItem arrow{
+            iconPath("chevron.svg"), arrowX, arrowY, arrowSize, arrowSize,
+            dropdownTransition, false,
+            currentChoice || sourceSubmenuOpen ? palette.primary
+                                               : palette.secondaryText,
+            true};
+        arrow.rotation = arrowAngle;
+        images.push_back(std::move(arrow));
       }
       if (currentChoice && dropdownKind != DropdownKind::source) {
         images.push_back(
@@ -4303,7 +4755,11 @@ struct PackageView::Impl {
       return;
     }
     const float opacity = std::clamp(sourceSubmenuTransition, 0.0F, 1.0F);
-    const Bounds& panel = geometry.panel;
+    const DropdownGeometry parentGeometry = dropdownGeometry(layout);
+    const bool opensToRight =
+        geometry.panel.x >= parentGeometry.panel.x + parentGeometry.panel.width;
+    Bounds panel = geometry.panel;
+    panel.x += (1.0F - opacity) * 8.0F * (opensToRight ? -1.0F : 1.0F);
     addRoundedRect(rectangles,
                    {panel.x, panel.y + 4.0F, panel.width, panel.height},
                    {0.025F, 0.025F, 0.04F}, 16.0F, opacity * 0.45F);
@@ -4834,8 +5290,34 @@ struct PackageView::Impl {
     drawButton(rectangles, text, images, closeBtn, "",
                palette.elevated, palette.outline, palette.text, "close.svg");
 
+    const std::string infoAppIcon = applicationIcons.resolve(infoPackage);
+    const float infoIconSize = 52.0F;
+    const float infoIconX = panel.x + inset;
+    const float infoIconY = panel.y + 26.0F + slide;
+    addRoundedRect(rectangles,
+                   {infoIconX, infoIconY, infoIconSize, infoIconSize},
+                   palette.elevated, 14.0F, appear);
+    const float infoIconInset = infoAppIcon.empty() ? 12.0F : 5.0F;
+    if (!infoAppIcon.empty()) {
+      images.push_back(
+          {infoAppIcon, infoIconX + infoIconInset, infoIconY + infoIconInset,
+           infoIconSize - infoIconInset * 2.0F,
+           infoIconSize - infoIconInset * 2.0F, appear});
+    } else {
+      render::ImageItem fallback{
+          iconPath("packages.svg"), infoIconX + infoIconInset,
+          infoIconY + infoIconInset, infoIconSize - infoIconInset * 2.0F,
+          infoIconSize - infoIconInset * 2.0F, appear};
+      fallback.tint = palette.secondaryText;
+      fallback.themed = true;
+      images.push_back(std::move(fallback));
+    }
+    const float infoTextX = infoIconX + infoIconSize + 14.0F;
+    const float infoTextWidth =
+        std::max(0.0F, panel.x + panel.width - inset - infoTextX);
+
     // Name
-    text.push_back({fitText(infoPackage.name, maxW), panel.x + inset,
+    text.push_back({fitText(infoPackage.name, infoTextWidth), infoTextX,
                     panel.y + 52.0F + slide, palette.text, appear});
 
     // Description (under name)
@@ -4846,9 +5328,9 @@ struct PackageView::Impl {
     std::string descLine = desc;
     const auto nl = descLine.find_first_of("\n\r");
     if (nl != std::string::npos) descLine = descLine.substr(0, nl);
-    auto descLines = wrappedText(descLine, maxW);
+    auto descLines = wrappedText(descLine, infoTextWidth);
     for (std::size_t i = 0; i < descLines.size() && i < 2; ++i) {
-      text.push_back({descLines[i], panel.x + inset, y, palette.secondaryText, appear});
+      text.push_back({descLines[i], infoTextX, y, palette.secondaryText, appear});
       y += lineH;
     }
 
@@ -5042,13 +5524,14 @@ struct PackageView::Impl {
     if (view == ViewMode::updates) {
       drawButton(rectangles, text, images, layout.reloadButton, "",
                  palette.elevated, palette.outline, palette.text, "reload.svg",
-                 "updates:reload");
+                 "updates:reload", 1.0F, reloadSpinAngle);
     }
     drawButton(rectangles, text, images, layout.searchButton,
                view == ViewMode::updates ? catalog.text("updates.action")
                                          : catalog.text("search.button"),
                palette.primary, palette.primary, palette.onPrimary);
-    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+    if ((view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         layout.showClearQueryButton &&
         clearQueryButtonTransition > 0.005F) {
       const float scale = 0.82F + clearQueryButtonTransition * 0.18F;
@@ -5070,7 +5553,8 @@ struct PackageView::Impl {
         query.empty()
             ? 0.0F
             : renderer.measureText(std::string_view(query).substr(0, viewStart));
-    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+    if ((view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         hasSelection()) {
       const std::size_t selectedStart = std::max(viewStart, std::min(selectionAnchor, queryCursor));
       const std::size_t selectedEnd = std::min(viewEnd, std::max(selectionAnchor, queryCursor));
@@ -5091,7 +5575,8 @@ struct PackageView::Impl {
             palette.selection, 5.0F);
       }
     }
-    if ((view == ViewMode::packages || view == ViewMode::installed) &&
+    if ((view == ViewMode::packages || view == ViewMode::installed ||
+         view == ViewMode::updates) &&
         settings.animations) {
       for (const DisappearingGlyph& glyph : disappearingGlyphs) {
         const float progress = glyphTransition(glyph.started);
@@ -5110,11 +5595,7 @@ struct PackageView::Impl {
              palette.text, glyph.initialOpacity * (1.0F - progress)});
       }
     }
-    if (view == ViewMode::updates) {
-      text.push_back({fitText(catalog.text("updates.listTitle"), availableTextWidth),
-                      layout.queryTextX,
-                      layout.queryTextBaseline, palette.secondaryText});
-    } else if (query.empty()) {
+    if (query.empty()) {
       float glyphX = layout.queryTextX;
       for (const AnimatedGlyph& glyph : queryGlyphs) {
         const float glyphWidth = renderer.measureText(glyph.text);
@@ -5211,6 +5692,33 @@ struct PackageView::Impl {
                      {0.0F, 0.0F, 0.0F}, 16.0F,
                      themeIsLight() ? 0.08F : 0.22F);
       addRoundedRect(packageRectangles, rowBounds, palette.elevated, 16.0F);
+      const std::string appIcon = applicationIcons.resolve(package);
+      const float rowIconSize = std::clamp(
+          std::min(rowHeight - 14.0F, 42.0F * settings.iconScale),
+          20.0F, 44.0F);
+      const float rowIconX = layout.rowContentX;
+      const float rowIconY = rowY + (rowHeight - rowIconSize) * 0.5F;
+      addRoundedRect(packageRectangles,
+                     {rowIconX, rowIconY, rowIconSize, rowIconSize},
+                     palette.surface,
+                     std::min(12.0F, rowIconSize * 0.28F));
+      const float rowIconInset =
+          appIcon.empty() ? rowIconSize * 0.22F : rowIconSize * 0.09F;
+      if (!appIcon.empty()) {
+        packageImages.push_back(
+            {appIcon, rowIconX + rowIconInset, rowIconY + rowIconInset,
+             rowIconSize - rowIconInset * 2.0F,
+             rowIconSize - rowIconInset * 2.0F, 1.0F});
+      } else {
+        render::ImageItem fallback{
+            iconPath("packages.svg"), rowIconX + rowIconInset,
+            rowIconY + rowIconInset, rowIconSize - rowIconInset * 2.0F,
+            rowIconSize - rowIconInset * 2.0F, 1.0F};
+        fallback.tint = palette.secondaryText;
+        fallback.themed = true;
+        packageImages.push_back(std::move(fallback));
+      }
+      const float rowTextX = rowIconX + rowIconSize + 12.0F;
       const bool actionInProgress =
           actionTask.valid() && !cacheClearTask &&
           package.name == activeActionPackage;
@@ -5277,14 +5785,14 @@ struct PackageView::Impl {
       std::string packageLabel = package.name;
       const float textRight = layout.helpButtonX;
       const float packageTextWidth =
-          std::max(0.0F, textRight - layout.rowContentX - 12.0F);
+          std::max(0.0F, textRight - rowTextX - 12.0F);
       packageLabel = fitText(std::move(packageLabel), packageTextWidth);
       // Keep the ascent inside the row even with large fonts and the compact
       // list layout, where a fixed fraction of the row would clip the tops.
       const float nameBaseline =
           rowY + std::max(static_cast<float>(renderer.fontSize()) + 4.0F,
                           layout.rowHeight * 0.40F);
-      packageText.push_back({std::move(packageLabel), layout.rowContentX,
+      packageText.push_back({std::move(packageLabel), rowTextX,
                              nameBaseline, palette.text});
       if (settings.showPackageDescriptions && !actionInProgress &&
           !package.description.empty() && width >= 600 &&
@@ -5296,7 +5804,7 @@ struct PackageView::Impl {
                                 static_cast<float>(renderer.fontSize()) * 0.55F);
         packageText.push_back(
             {fitText(package.description, packageTextWidth),
-             layout.rowContentX, descriptionBaseline, palette.secondaryText});
+             rowTextX, descriptionBaseline, palette.secondaryText});
       }
 
       if (settings.animations && !packageListExiting) {

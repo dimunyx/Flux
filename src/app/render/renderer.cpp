@@ -80,6 +80,9 @@ struct ImagePush {
   float tintG = 0.0F;
   float tintB = 0.0F;
   float themed = 0.0F;
+  float centerX = 0.0F;
+  float centerY = 0.0F;
+  float rotation = 0.0F;
 };
 
 struct RectanglePush {
@@ -95,7 +98,7 @@ struct RectanglePush {
 };
 
 static_assert(sizeof(TextPush) == 24);
-static_assert(sizeof(ImagePush) == 32);
+static_assert(sizeof(ImagePush) == 44);
 static_assert(sizeof(RectanglePush) == 36);
 
 float srgbToLinear(float value) {
@@ -1571,6 +1574,9 @@ struct Renderer::Impl {
           .tintG = item.tint[1],
           .tintB = item.tint[2],
           .themed = item.themed ? 1.0F : 0.0F,
+          .centerX = item.x + item.width * 0.5F,
+          .centerY = item.y + item.height * 0.5F,
+          .rotation = item.rotation,
       };
       vkCmdPushConstants(commandBuffer, pipelineLayout,
                          VK_SHADER_STAGE_VERTEX_BIT |

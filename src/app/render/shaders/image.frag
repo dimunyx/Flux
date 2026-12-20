@@ -11,6 +11,9 @@ layout(push_constant, std430) uniform Push {
   float tintG;
   float tintB;
   float themed;
+  float centerX;
+  float centerY;
+  float rotation;
 } push;
 
 layout(location = 0) in vec2 texCoords;

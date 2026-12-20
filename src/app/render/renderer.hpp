@@ -31,6 +31,7 @@ struct ImageItem {
   bool circular = false;
   std::array<float, 3> tint{1.0F, 1.0F, 1.0F};
   bool themed = false;
+  float rotation = 0.0F;
 };
 
 struct FontFace {
