@@ -1542,6 +1542,7 @@ struct PackageView::Impl {
   bool sourceSubmenuOpen = false;
   mutable float sourceSelectionVisual = 0.0F;
   mutable float sourceSubmenuTransition = 0.0F;
+  float sourceSubmenuSelectionVisual = 0.0F;
   bool showPackagesClose = false;
   bool systemLightTheme = false;
   GLFWcursor* pointerCursor = nullptr;
@@ -1622,6 +1623,7 @@ struct PackageView::Impl {
                  (packageManager == pm::Manager::none ||
                   settings.flatpakSource);
     useAur = aurAvailable && settings.aurSource;
+    sourceSubmenuSelectionVisual = useAur ? 1.0F : 0.0F;
     customThemes = loadCustomThemes();
     if (!settings.customTheme.empty() &&
         std::none_of(customThemes.begin(), customThemes.end(), [this](const CustomTheme& theme) {
@@ -4186,6 +4188,14 @@ struct PackageView::Impl {
     if (std::abs(sourceSubmenuTransition - submenuTarget) < 0.003F) {
       sourceSubmenuTransition = submenuTarget;
     }
+    const float submenuSelectionTarget = useAur ? 1.0F : 0.0F;
+    sourceSubmenuSelectionVisual +=
+        (submenuSelectionTarget - sourceSubmenuSelectionVisual) *
+        (settings.animations ? sourceBlend : 1.0F);
+    if (std::abs(sourceSubmenuSelectionVisual - submenuSelectionTarget) <
+        0.003F) {
+      sourceSubmenuSelectionVisual = submenuSelectionTarget;
+    }
     const float clearBlend = 1.0F - std::exp(-frameDeltaSeconds * 22.0F);
     const bool clearButtonVisible =
         (view == ViewMode::packages || view == ViewMode::installed ||
@@ -4770,11 +4780,27 @@ struct PackageView::Impl {
                    palette.elevated, 15.0F, opacity);
 
     constexpr std::array<const char*, 2> labels{"Pacman", "AUR"};
+    const float selectionPosition =
+        std::clamp(sourceSubmenuSelectionVisual, 0.0F, 1.0F);
+    const float gliderHeight = geometry.rowHeight - 2.0F;
+    const Bounds glider{
+        panel.x + 4.0F,
+        panel.y + 4.0F + selectionPosition * geometry.rowHeight,
+        panel.width - 8.0F, gliderHeight};
+    addRoundedRect(rectangles, glider, palette.primaryContainer, 10.0F,
+                   opacity);
+    const float moving = std::clamp(
+        std::abs((useAur ? 1.0F : 0.0F) - sourceSubmenuSelectionVisual) * 6.0F,
+        0.0F, 1.0F);
+    if (moving > 0.01F) {
+      addRoundedRect(rectangles, glider, palette.primary, 10.0F,
+                     opacity * 0.06F * moving);
+    }
     for (int row = 0; row < geometry.visibleRows; ++row) {
       const Bounds rowBounds{
           panel.x + 4.0F,
           panel.y + 4.0F + static_cast<float>(row) * geometry.rowHeight,
-          panel.width - 8.0F, geometry.rowHeight - 2.0F};
+          panel.width - 8.0F, gliderHeight};
       const bool currentChoice = row == (useAur ? 1 : 0);
       const bool hovered = isHovered(rowBounds);
       std::string hoverKey = "source-submenu:" + std::to_string(row);
@@ -4783,15 +4809,9 @@ struct PackageView::Impl {
                               ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
                               : 1.0F;
       hoverAmount += ((hovered ? 1.0F : 0.0F) - hoverAmount) * blend;
-      if (currentChoice || hoverAmount > 0.005F) {
-        addRoundedRect(rectangles, rowBounds,
-                       currentChoice ? palette.primaryContainer
-                                     : palette.surface,
-                       10.0F,
-                       opacity *
-                           (currentChoice
-                                ? 0.9F
-                                : std::max(0.45F, hoverAmount * 0.7F)));
+      if (!currentChoice && hoverAmount > 0.005F) {
+        addRoundedRect(rectangles, rowBounds, palette.surface, 10.0F,
+                       opacity * std::max(0.45F, hoverAmount * 0.7F));
       }
       const float indicatorSize =
           std::min({32.0F, geometry.rowHeight * 0.80F,
@@ -4803,15 +4823,18 @@ struct PackageView::Impl {
            rowBounds.x + 12.0F,
            renderer.baselineForCenter(rowBounds.y + rowBounds.height * 0.5F),
            currentChoice ? palette.primary : palette.text, opacity});
-      if (currentChoice) {
-        images.push_back(
-            {iconPath("done.svg"),
-             rowBounds.x + rowBounds.width - indicatorSize - 10.0F,
-             rowBounds.y + (rowBounds.height - indicatorSize) / 2.0F,
-             indicatorSize, indicatorSize, opacity, false, palette.primary,
-             true});
-      }
     }
+    const float indicatorSize =
+        std::min({32.0F, geometry.rowHeight * 0.80F,
+                  18.0F * settings.iconScale});
+    const float indicatorCenterY =
+        panel.y + 4.0F + selectionPosition * geometry.rowHeight +
+        gliderHeight * 0.5F;
+    images.push_back(
+        {iconPath("done.svg"),
+         panel.x + panel.width - 4.0F - indicatorSize - 10.0F,
+         indicatorCenterY - indicatorSize * 0.5F, indicatorSize,
+         indicatorSize, opacity, false, palette.primary, true});
   }
 
   void drawSettings(const Layout& layout, std::vector<render::RectItem>& rectangles,
