@@ -1,4 +1,4 @@
-#include "pm/flatpak.hpp"
+#include "pm/flatpak/flatpak.hpp"
 
 #include <algorithm>
 #include <functional>

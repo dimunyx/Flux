@@ -29,6 +29,28 @@ rpm type=build_type:
     mkdir -p packaging/rpm
     cpack -G RPM --config build/Makefiles/{{type}}/CPackConfig.cmake -B packaging/rpm
 
+# Build a Debian-compatible .deb with CPack (requires dpkg-dev).
+deb type=build_type:
+    cmake -S . -B build/Makefiles/{{type}} -G "Unix Makefiles" -DCMAKE_BUILD_TYPE={{type}} -DCMAKE_CXX_COMPILER={{cxx}} -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build/Makefiles/{{type}} --parallel
+    mkdir -p packaging/deb
+    cpack -G DEB --config build/Makefiles/{{type}}/CPackConfig.cmake -B packaging/deb
+
+# Build the .deb and refresh the local APT repository in repo/deb/.
+debrepo: deb
+    mkdir -p repo/deb
+    cp packaging/deb/*.deb repo/deb/
+    cd repo/deb && dpkg-scanpackages --multiversion . /dev/null > Packages
+    gzip -9c repo/deb/Packages > repo/deb/Packages.gz
+    cd repo/deb && apt-ftparchive \
+      -o APT::FTPArchive::Release::Origin=Flux \
+      -o "APT::FTPArchive::Release::Label=Flux packages" \
+      -o APT::FTPArchive::Release::Suite=stable \
+      -o APT::FTPArchive::Release::Codename=flux \
+      -o APT::FTPArchive::Release::Architectures=$(dpkg --print-architecture) \
+      -o APT::FTPArchive::Release::Components=main \
+      release . > Release
+
 # Build the Arch package and refresh the local pacman repository in repo/.
 repo: pkg
     mkdir -p repo
@@ -45,10 +67,10 @@ serve:
 # Create an annotated release tag from VERSION (for example, v0.1.0).
 tag:
     @version="$(cat VERSION)"; \
-    if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null; then \
-        echo "Tag v$$version already exists" >&2; exit 1; \
+    if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then \
+        echo "Tag v$version already exists" >&2; exit 1; \
     fi; \
-    git tag -a "v$$version" -m "Flux v$$version"
+    git tag -a "v$version" -m "Flux v$version"
 
 # Build a versioned CPack archive from the selected build configuration.
 package type=build_type: (build type)

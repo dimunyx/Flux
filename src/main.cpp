@@ -30,12 +30,15 @@ int main(int argc, char* argv[]) {
     // the distribution. Without it, an unsupported distribution is an error.
     pm::Manager packageManager = pm::Manager::none;
     bool flatpakAvailable = false;
+    bool aurAvailable = false;
     if (!force) {
       OSInfo os;
       const bool osKnown = getOS(os) == 0;
       packageManager =
           osKnown ? pm::getPM(os.id, os.idLike) : pm::Manager::none;
       flatpakAvailable = pm::isFlatpakAvailable();
+      aurAvailable = packageManager == pm::Manager::pacman &&
+                     pm::isAurAvailable();
       if (packageManager == pm::Manager::none && !flatpakAvailable) {
         std::cerr << catalog.text("app.unsupported") << '\n';
         return 1;
@@ -45,7 +48,7 @@ int main(int argc, char* argv[]) {
     core::Window window(1280, 720, "Flux");
     render::Renderer renderer(window);
     ui::PackageView packageView(window, renderer, packageManager,
-                                flatpakAvailable);
+                                flatpakAvailable, aurAvailable);
 
     while (!window.shouldClose()) {
       window.pollEvents();

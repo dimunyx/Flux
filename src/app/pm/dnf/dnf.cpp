@@ -1,4 +1,4 @@
-#include "pm/dnf.hpp"
+#include "pm/dnf/dnf.hpp"
 
 #include <algorithm>
 #include <functional>

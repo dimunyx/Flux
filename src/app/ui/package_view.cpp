@@ -49,8 +49,12 @@ std::string managerDisplayName(pm::Manager manager) {
   switch (manager) {
     case pm::Manager::pacman:
       return "Pacman";
+    case pm::Manager::aur:
+      return "AUR";
     case pm::Manager::dnf:
       return "DNF";
+    case pm::Manager::apt:
+      return "APT";
     case pm::Manager::flatpak:
       return "Flatpak";
     case pm::Manager::none:
@@ -65,6 +69,7 @@ struct UserSettings {
   std::string language = "system";
   ThemeMode themeMode = ThemeMode::system;
   bool flatpakSource = false;
+  bool aurSource = false;
   bool compactList = false;
   bool animations = true;
   bool smoothScroll = true;
@@ -622,6 +627,9 @@ UserSettings loadSettings() {
     if (theme == "light") settings.themeMode = ThemeMode::light;
     else if (theme == "dark") settings.themeMode = ThemeMode::dark;
     settings.compactList = jsonBoolValue(document, "compact_list", settings.compactList);
+    settings.flatpakSource =
+        jsonBoolValue(document, "flatpak_source", settings.flatpakSource);
+    settings.aurSource = jsonBoolValue(document, "aur_source", settings.aurSource);
     settings.animations = jsonBoolValue(document, "animations", settings.animations);
     settings.smoothScroll = jsonBoolValue(document, "smooth_scroll", settings.smoothScroll);
     settings.clickSparks = jsonBoolValue(document, "click_sparks", settings.clickSparks);
@@ -670,6 +678,8 @@ UserSettings loadSettings() {
       }
     } else if (key == "flatpak_source") {
       settings.flatpakSource = value == "true";
+    } else if (key == "aur_source") {
+      settings.aurSource = value == "true";
     } else if (key == "compact_list") {
       settings.compactList = value == "true";
     } else if (key == "animations") {
@@ -724,6 +734,8 @@ void saveSettings(const UserSettings& settings) {
          << "  \"theme\": \"" << themeModeName(settings.themeMode) << "\",\n"
          << "  \"flatpak_source\": "
          << (settings.flatpakSource ? "true" : "false") << ",\n"
+         << "  \"aur_source\": " << (settings.aurSource ? "true" : "false")
+         << ",\n"
          << "  \"compact_list\": " << (settings.compactList ? "true" : "false") << ",\n"
          << "  \"animations\": " << (settings.animations ? "true" : "false") << ",\n"
          << "  \"smooth_scroll\": " << (settings.smoothScroll ? "true" : "false") << ",\n"
@@ -1157,7 +1169,9 @@ struct PackageView::Impl {
   render::Renderer& renderer;
   pm::Manager packageManager;
   bool flatpakAvailable = false;
+  bool aurAvailable = false;
   bool useFlatpak = false;
+  bool useAur = false;
   i18n::Catalog catalog;
   bool searchFocused = true;
   bool settingsOpen = false;
@@ -1183,7 +1197,9 @@ struct PackageView::Impl {
   DropdownKind dropdownKind = DropdownKind::none;
   SettingsCategory settingsCategory = SettingsCategory::appearance;
   bool sourceMenuOpen = false;
+  bool sourceSubmenuOpen = false;
   mutable float sourceSelectionVisual = 0.0F;
+  mutable float sourceSubmenuTransition = 0.0F;
   bool showPackagesClose = false;
   bool systemLightTheme = false;
   GLFWcursor* pointerCursor = nullptr;
@@ -1248,16 +1264,18 @@ struct PackageView::Impl {
   std::future<void> actionTask;
 
   Impl(core::Window& owner, render::Renderer& rendererRef,
-       pm::Manager selectedManager, bool flatpakEnabled)
+       pm::Manager selectedManager, bool flatpakEnabled, bool aurEnabled)
       : window(owner.nativeHandle()),
         renderer(rendererRef),
         packageManager(selectedManager),
         flatpakAvailable(flatpakEnabled),
+        aurAvailable(aurEnabled && selectedManager == pm::Manager::pacman),
         catalog(i18n::Catalog::fromSystemLocale()) {
     settings = loadSettings();
     useFlatpak = flatpakAvailable &&
                  (packageManager == pm::Manager::none ||
                   settings.flatpakSource);
+    useAur = aurAvailable && settings.aurSource;
     customThemes = loadCustomThemes();
     if (!settings.customTheme.empty() &&
         std::none_of(customThemes.begin(), customThemes.end(), [this](const CustomTheme& theme) {
@@ -1399,6 +1417,10 @@ struct PackageView::Impl {
         dropdownKind == DropdownKind::source && !settingsOpen) {
       const DropdownGeometry geometry = dropdownGeometry(layout);
       pointer = contains(geometry.panel, cursorX, cursorY);
+      if (sourceSubmenuOpen) {
+        pointer = pointer ||
+                  contains(sourceSubmenuGeometry(layout).panel, cursorX, cursorY);
+      }
       if (showPackagesClose) {
         pointer = pointer || contains(layout.packagesCloseButton, cursorX, cursorY);
       }
@@ -1514,11 +1536,49 @@ struct PackageView::Impl {
   }
 
   pm::Manager activeManager() const {
-    return useFlatpak ? pm::Manager::flatpak : packageManager;
+    if (useFlatpak) {
+      return pm::Manager::flatpak;
+    }
+    if (useAur && aurAvailable && packageManager == pm::Manager::pacman) {
+      return pm::Manager::aur;
+    }
+    return packageManager;
   }
 
   bool hasManager() const {
     return activeManager() != pm::Manager::none;
+  }
+
+  bool sourceSwitcherAvailable() const {
+    return packageManager != pm::Manager::none &&
+           (flatpakAvailable ||
+            (packageManager == pm::Manager::pacman && aurAvailable));
+  }
+
+  bool aurSubmenuAvailable() const {
+    return packageManager == pm::Manager::pacman && aurAvailable;
+  }
+
+  void resetAfterSourceChange() {
+    contextMenu.open = false;
+    sourceMenuOpen = false;
+    sourceSubmenuOpen = false;
+    packages.clear();
+    savedPackages.clear();
+    installedPackages.clear();
+    packageAppearanceStarts.clear();
+    packageListExiting = false;
+    scrollOffset = scrollPosition = 0.0F;
+    if (view == ViewMode::installed) {
+      startInstalledSearch();
+    } else if (view == ViewMode::updates) {
+      startUpdateSearch();
+    } else if (!query.empty()) {
+      startSearch();
+    } else {
+      beginPackageListExit();
+      status = catalog.text("status.initial");
+    }
   }
 
   void setPackageSource(bool flatpak) {
@@ -1537,24 +1597,25 @@ struct PackageView::Impl {
     useFlatpak = flatpak;
     settings.flatpakSource = flatpak;
     persistSettings();
-    contextMenu.open = false;
-    sourceMenuOpen = false;
-    packages.clear();
-    savedPackages.clear();
-    installedPackages.clear();
-    packageAppearanceStarts.clear();
-    packageListExiting = false;
-    scrollOffset = scrollPosition = 0.0F;
-    if (view == ViewMode::installed) {
-      startInstalledSearch();
-    } else if (view == ViewMode::updates) {
-      startUpdateSearch();
-    } else if (!query.empty()) {
-      startSearch();
-    } else {
-      beginPackageListExit();
-      status = catalog.text("status.initial");
+    resetAfterSourceChange();
+  }
+
+  void setSystemSource(bool aur) {
+    if (busy()) {
+      return;
     }
+    if (!aurSubmenuAvailable()) {
+      return;
+    }
+    if (!useFlatpak && useAur == aur) {
+      return;
+    }
+    useAur = aur;
+    useFlatpak = false;
+    settings.aurSource = aur;
+    settings.flatpakSource = false;
+    persistSettings();
+    resetAfterSourceChange();
   }
 
   bool busy() const {
@@ -1947,6 +2008,9 @@ struct PackageView::Impl {
         self->packageInfoOpen = false;
       } else if (self->dropdownOpen) {
         self->dropdownOpen = false;
+        self->sourceSubmenuOpen = false;
+        self->sourceMenuOpen = false;
+        self->showPackagesClose = false;
       } else if (self->cacheConfirmOpen) {
         self->cacheConfirmOpen = false;
       } else if (self->updatesOpen) {
@@ -1986,8 +2050,7 @@ struct PackageView::Impl {
         const Layout layout = makeLayout(
             width, height, self->renderer, self->settings.compactList,
             self->view == ViewMode::updates,
-            !self->settingsOpen && self->packageManager != pm::Manager::none &&
-                self->flatpakAvailable);
+            !self->settingsOpen && self->sourceSwitcherAvailable());
         const int visibleRows = self->dropdownGeometry(layout).visibleRows;
         self->dropdownScroll = std::max(
             0, self->dropdownHighlightedIndex - visibleRows + 1);
@@ -2127,8 +2190,7 @@ struct PackageView::Impl {
     const Layout layout = makeLayout(
         width, height, self->renderer, self->settings.compactList,
         self->view == ViewMode::updates,
-        !self->settingsOpen && self->packageManager != pm::Manager::none &&
-            self->flatpakAvailable);
+        !self->settingsOpen && self->sourceSwitcherAvailable());
     if (self->settingsOpen && self->dropdownOpen) {
       const DropdownGeometry geometry = self->dropdownGeometry(layout);
       const int maxScroll = std::max(
@@ -2364,14 +2426,14 @@ struct PackageView::Impl {
     const Layout layout = makeLayout(
         framebufferWidth, framebufferHeight, renderer, settings.compactList,
         view == ViewMode::updates,
-        !settingsOpen && packageManager != pm::Manager::none &&
-            flatpakAvailable);
+        !settingsOpen && sourceSwitcherAvailable());
     if (contains(layout.packagesButton, cursorX, cursorY) &&
-        packageManager != pm::Manager::none && flatpakAvailable) {
+        sourceSwitcherAvailable()) {
       // Right-click on the Packages tab toggles a close affordance and opens
       // the source chooser (dropdown-style, with smooth glider).
       showPackagesClose = !showPackagesClose;
       sourceMenuOpen = showPackagesClose;
+      sourceSubmenuOpen = false;
       if (showPackagesClose) {
         openDropdown(DropdownKind::source);
       } else {
@@ -2707,7 +2769,7 @@ struct PackageView::Impl {
 
   std::size_t currentDropdownIndex() const {
     if (dropdownKind == DropdownKind::source) {
-      return useFlatpak ? 1 : 0;
+      return useFlatpak && flatpakAvailable ? 1 : 0;
     }
     if (dropdownKind == DropdownKind::language) {
       const auto current = std::find(dropdownLanguageChoices.begin(),
@@ -2747,7 +2809,7 @@ struct PackageView::Impl {
   }
 
   std::size_t dropdownChoiceCount() const {
-    if (dropdownKind == DropdownKind::source) return 2;
+    if (dropdownKind == DropdownKind::source) return flatpakAvailable ? 2 : 1;
     if (dropdownKind == DropdownKind::theme) return dropdownThemeChoices.size();
     if (dropdownKind == DropdownKind::language) return dropdownLanguageChoices.size();
     return dropdownChoices.size();
@@ -2755,7 +2817,7 @@ struct PackageView::Impl {
 
   bool dropdownChoiceIsCurrent(std::size_t index) const {
     if (dropdownKind == DropdownKind::source) {
-      return index == (useFlatpak ? 1U : 0U);
+      return useFlatpak ? index == 1U : index == 0U;
     }
     if (dropdownKind == DropdownKind::theme) {
       return dropdownThemeChoices[index] ==
@@ -2779,11 +2841,14 @@ struct PackageView::Impl {
   std::string dropdownChoiceLabel(std::size_t index) const {
     if (dropdownKind == DropdownKind::source) {
       if (index == 0) {
+        if (aurSubmenuAvailable()) {
+          return catalog.text("search.source.system");
+        }
         return packageManager == pm::Manager::none
                    ? catalog.text("search.source.system")
                    : managerDisplayName(packageManager);
       }
-      return "Flatpak";
+      return catalog.text("search.source.flatpak");
     }
     if (dropdownKind == DropdownKind::theme) {
       const std::string& theme = dropdownThemeChoices[index];
@@ -2807,12 +2872,16 @@ struct PackageView::Impl {
   void openDropdown(DropdownKind kind) {
     if (dropdownOpen && dropdownKind == kind) {
       dropdownOpen = false;
+      if (kind == DropdownKind::source) {
+        sourceSubmenuOpen = false;
+      }
       return;
     }
 
     dropdownChoices.clear();
     dropdownThemeChoices.clear();
     dropdownLanguageChoices.clear();
+    sourceSubmenuOpen = false;
     if (kind == DropdownKind::fontFamily) {
       dropdownChoices.push_back({"", catalog.text("font.systemDefault"), ""});
       for (const std::string& family : fontFamilies) {
@@ -2915,11 +2984,49 @@ struct PackageView::Impl {
             rowHeight, visibleRows};
   }
 
+  DropdownGeometry sourceSubmenuGeometry(const Layout& layout) const {
+    if (!aurSubmenuAvailable()) {
+      return {};
+    }
+    const DropdownGeometry parent = dropdownGeometry(layout);
+    if (parent.rowHeight <= 0.0F) {
+      return {};
+    }
+    const float rowHeight = parent.rowHeight;
+    const float panelHeight = rowHeight * 2.0F + 8.0F;
+    const float panelWidth =
+        std::clamp(parent.panel.width * 0.72F, 140.0F, 190.0F);
+    const float rightEdge =
+        layout.resultsPanel.x + layout.resultsPanel.width - 8.0F;
+    float panelX = parent.panel.x + parent.panel.width + 8.0F;
+    if (panelX + panelWidth > rightEdge) {
+      panelX = parent.panel.x - panelWidth - 8.0F;
+    }
+    panelX = std::clamp(panelX, 8.0F,
+                        std::max(8.0F, rightEdge - panelWidth));
+    return {{panelX, parent.panel.y, panelWidth, panelHeight}, rowHeight, 2};
+  }
+
   void selectDropdownChoice(int index) {
     if (index >= 0 && static_cast<std::size_t>(index) < dropdownChoiceCount()) {
       const std::size_t choiceIndex = static_cast<std::size_t>(index);
       if (dropdownKind == DropdownKind::source) {
-        setPackageSource(choiceIndex == 1);
+        if (busy()) {
+          return;
+        }
+        if (choiceIndex == 1) {
+          setPackageSource(true);
+          sourceSubmenuOpen = false;
+        } else if (aurSubmenuAvailable()) {
+          const bool wasFlatpak = useFlatpak;
+          if (wasFlatpak) {
+            setPackageSource(false);
+          }
+          sourceSubmenuOpen = wasFlatpak ? true : !sourceSubmenuOpen;
+        } else {
+          setPackageSource(false);
+          sourceSubmenuOpen = false;
+        }
         // keep menu open so the glider slide is visible; user can close via X/right-click/outside.
         showPackagesClose = true;
         sourceMenuOpen = true;
@@ -2953,6 +3060,17 @@ struct PackageView::Impl {
       }
     }
     dropdownOpen = false;
+  }
+
+  void selectSourceSubmenuChoice(int index) {
+    if (index < 0 || index > 1 || busy()) {
+      return;
+    }
+    setSystemSource(index == 1);
+    showPackagesClose = true;
+    sourceMenuOpen = true;
+    dropdownOpen = true;
+    sourceSubmenuOpen = false;
   }
 
   void moveDropdownHighlight(int delta) {
@@ -3034,8 +3152,7 @@ struct PackageView::Impl {
     const Layout layout = makeLayout(
         framebufferWidth, framebufferHeight, renderer, settings.compactList,
         view == ViewMode::updates,
-        !settingsOpen && packageManager != pm::Manager::none &&
-            flatpakAvailable);
+        !settingsOpen && sourceSwitcherAvailable());
 
     if (contextMenu.open) {
       const ContextMenuGeometry geometry =
@@ -3070,10 +3187,26 @@ struct PackageView::Impl {
         }
         return;
       }
+      if (sourceSubmenuOpen) {
+        const DropdownGeometry submenu = sourceSubmenuGeometry(layout);
+        if (contains(submenu.panel, cursorX, cursorY)) {
+          const float rowPosition =
+              (static_cast<float>(cursorY) - submenu.panel.y - 4.0F) /
+              submenu.rowHeight;
+          if (rowPosition >= 0.0F) {
+            const int row = static_cast<int>(rowPosition);
+            if (row < submenu.visibleRows) {
+              selectSourceSubmenuChoice(row);
+            }
+          }
+          return;
+        }
+      }
       if (showPackagesClose && contains(layout.packagesCloseButton, cursorX, cursorY)) {
         triggerButtonPress(layout.packagesCloseButton);
         showPackagesClose = false;
         sourceMenuOpen = false;
+        sourceSubmenuOpen = false;
         dropdownOpen = false;
         return;
       }
@@ -3081,11 +3214,13 @@ struct PackageView::Impl {
         // toggle handled by normal button logic; just close dropdown.
         dropdownOpen = false;
         sourceMenuOpen = false;
+        sourceSubmenuOpen = false;
         showPackagesClose = false;
         // fall through to packages button below
       } else {
         dropdownOpen = false;
         sourceMenuOpen = false;
+        sourceSubmenuOpen = false;
         showPackagesClose = false;
         return;
       }
@@ -3136,6 +3271,7 @@ struct PackageView::Impl {
       triggerButtonPress(layout.packagesCloseButton);
       showPackagesClose = false;
       sourceMenuOpen = false;
+      sourceSubmenuOpen = false;
       dropdownOpen = false;
       return;
     }
@@ -3144,6 +3280,7 @@ struct PackageView::Impl {
       if (showPackagesClose) {
         showPackagesClose = false;
         sourceMenuOpen = false;
+        sourceSubmenuOpen = false;
         dropdownOpen = false;
       }
       showPackages();
@@ -3169,6 +3306,9 @@ struct PackageView::Impl {
       contextMenu.open = false;
       settingsOpen = !settingsOpen;
       dropdownOpen = false;
+      sourceSubmenuOpen = false;
+      sourceMenuOpen = false;
+      showPackagesClose = false;
       searchFocused = false;
       settingsStatus.clear();
       return;
@@ -3223,11 +3363,13 @@ struct PackageView::Impl {
           if (contains(layout.packagesButton, cursorX, cursorY)) {
             dropdownOpen = false;
             sourceMenuOpen = false;
+            sourceSubmenuOpen = false;
             showPackagesClose = false;
             return;
           }
           dropdownOpen = false;
           sourceMenuOpen = false;
+          sourceSubmenuOpen = false;
           showPackagesClose = false;
         } else {
           const Bounds& trigger =
@@ -3593,6 +3735,12 @@ struct PackageView::Impl {
     if (std::abs(sourceSelectionVisual - sourceTarget) < 0.003F) {
       sourceSelectionVisual = sourceTarget;
     }
+    const float submenuTarget = sourceSubmenuOpen ? 1.0F : 0.0F;
+    sourceSubmenuTransition += (submenuTarget - sourceSubmenuTransition) *
+                               (settings.animations ? sourceBlend : 1.0F);
+    if (std::abs(sourceSubmenuTransition - submenuTarget) < 0.003F) {
+      sourceSubmenuTransition = submenuTarget;
+    }
     const float clearBlend = 1.0F - std::exp(-frameDeltaSeconds * 22.0F);
     const bool clearButtonVisible =
         (view == ViewMode::packages || view == ViewMode::installed) &&
@@ -3600,8 +3748,7 @@ struct PackageView::Impl {
         framebufferHeight > 0 &&
         makeLayout(framebufferWidth, framebufferHeight, renderer,
                    settings.compactList, view == ViewMode::updates,
-                   !settingsOpen && packageManager != pm::Manager::none &&
-                       flatpakAvailable)
+                   !settingsOpen && sourceSwitcherAvailable())
             .showClearQueryButton;
     clearQueryButtonTransition +=
         ((clearButtonVisible ? 1.0F : 0.0F) - clearQueryButtonTransition) *
@@ -3613,9 +3760,7 @@ struct PackageView::Impl {
     if (framebufferWidth > 0 && framebufferHeight > 0) {
       updateCursor(makeLayout(framebufferWidth, framebufferHeight, renderer,
                               settings.compactList, view == ViewMode::updates,
-                              !settingsOpen &&
-                                  packageManager != pm::Manager::none &&
-                                  flatpakAvailable),
+                              !settingsOpen && sourceSwitcherAvailable()),
                    framebufferWidth, framebufferHeight);
     }
     if (settings.smoothScroll) {
@@ -3652,6 +3797,7 @@ struct PackageView::Impl {
       dropdownChoices.clear();
       dropdownThemeChoices.clear();
       dropdownScroll = 0;
+      sourceSubmenuOpen = false;
     }
     if (settings.animations) {
       for (AnimatedGlyph& glyph : queryGlyphs) {
@@ -4078,14 +4224,32 @@ struct PackageView::Impl {
       const float indicatorSize =
           std::min({32.0F, geometry.rowHeight * 0.80F,
                     18.0F * settings.iconScale});
-      const float labelWidth =
-          std::max(0.0F, rowBounds.width - (dropdownKind == DropdownKind::source ? 0.0F : indicatorSize) - 28.0F);
+      const bool submenuArrow = dropdownKind == DropdownKind::source &&
+                                index == 0 && aurSubmenuAvailable();
+      const float labelWidth = std::max(
+          0.0F, rowBounds.width -
+                    (dropdownKind == DropdownKind::source
+                         ? (submenuArrow ? 34.0F : 0.0F)
+                         : indicatorSize) -
+                    28.0F);
+      const float baseline =
+          renderer.baselineForCenter(rowBounds.y + rowBounds.height * 0.5F);
       text.push_back(
           {fitText(label, labelWidth),
            rowBounds.x + 12.0F,
-           renderer.baselineForCenter(rowBounds.y + rowBounds.height * 0.5F),
+           baseline,
            currentChoice ? palette.primary : palette.text,
            dropdownTransition});
+      if (submenuArrow) {
+        const std::string arrow = "\xE2\x80\xBA";
+        text.push_back(
+            {arrow,
+             rowBounds.x + rowBounds.width - renderer.measureText(arrow) - 12.0F,
+             baseline,
+             currentChoice || sourceSubmenuOpen ? palette.primary
+                                                : palette.secondaryText,
+             dropdownTransition});
+      }
       if (currentChoice && dropdownKind != DropdownKind::source) {
         images.push_back(
             {iconPath("done.svg"),
@@ -4116,6 +4280,75 @@ struct PackageView::Impl {
           {track.x, track.y + (track.height - thumbHeight) * fraction,
            track.width, thumbHeight},
           palette.primary, 1.0F, dropdownTransition);
+    }
+  }
+
+  void drawSourceSubmenu(const Layout& layout,
+                         std::vector<render::RectItem>& rectangles,
+                         std::vector<render::TextItem>& text,
+                         std::vector<render::ImageItem>& images,
+                         const Palette& palette) const {
+    if (!aurSubmenuAvailable() ||
+        (!sourceSubmenuOpen && sourceSubmenuTransition <= 0.005F)) {
+      return;
+    }
+    const DropdownGeometry geometry = sourceSubmenuGeometry(layout);
+    if (geometry.visibleRows <= 0) {
+      return;
+    }
+    const float opacity = std::clamp(sourceSubmenuTransition, 0.0F, 1.0F);
+    const Bounds& panel = geometry.panel;
+    addRoundedRect(rectangles,
+                   {panel.x, panel.y + 4.0F, panel.width, panel.height},
+                   {0.025F, 0.025F, 0.04F}, 16.0F, opacity * 0.45F);
+    addRoundedRect(rectangles, panel, palette.outline, 16.0F, opacity);
+    addRoundedRect(rectangles,
+                   {panel.x + 1.0F, panel.y + 1.0F, panel.width - 2.0F,
+                    panel.height - 2.0F},
+                   palette.elevated, 15.0F, opacity);
+
+    constexpr std::array<const char*, 2> labels{"Pacman", "AUR"};
+    for (int row = 0; row < geometry.visibleRows; ++row) {
+      const Bounds rowBounds{
+          panel.x + 4.0F,
+          panel.y + 4.0F + static_cast<float>(row) * geometry.rowHeight,
+          panel.width - 8.0F, geometry.rowHeight - 2.0F};
+      const bool currentChoice = row == (useAur ? 1 : 0);
+      const bool hovered = isHovered(rowBounds);
+      std::string hoverKey = "source-submenu:" + std::to_string(row);
+      float& hoverAmount = hoverAmounts[hoverKey];
+      const float blend = settings.animations
+                              ? 1.0F - std::exp(-frameDeltaSeconds * 18.0F)
+                              : 1.0F;
+      hoverAmount += ((hovered ? 1.0F : 0.0F) - hoverAmount) * blend;
+      if (currentChoice || hoverAmount > 0.005F) {
+        addRoundedRect(rectangles, rowBounds,
+                       currentChoice ? palette.primaryContainer
+                                     : palette.surface,
+                       10.0F,
+                       opacity *
+                           (currentChoice
+                                ? 0.9F
+                                : std::max(0.45F, hoverAmount * 0.7F)));
+      }
+      const float indicatorSize =
+          std::min({32.0F, geometry.rowHeight * 0.80F,
+                    18.0F * settings.iconScale});
+      const float labelWidth =
+          std::max(0.0F, rowBounds.width - indicatorSize - 28.0F);
+      text.push_back(
+          {fitText(labels[static_cast<std::size_t>(row)], labelWidth),
+           rowBounds.x + 12.0F,
+           renderer.baselineForCenter(rowBounds.y + rowBounds.height * 0.5F),
+           currentChoice ? palette.primary : palette.text, opacity});
+      if (currentChoice) {
+        images.push_back(
+            {iconPath("done.svg"),
+             rowBounds.x + rowBounds.width - indicatorSize - 10.0F,
+             rowBounds.y + (rowBounds.height - indicatorSize) / 2.0F,
+             indicatorSize, indicatorSize, opacity, false, palette.primary,
+             true});
+      }
     }
   }
 
@@ -4481,9 +4714,13 @@ struct PackageView::Impl {
 
     const pm::Manager active = activeManager();
     const std::string cacheManager =
-        active == pm::Manager::dnf
+        active == pm::Manager::aur
+            ? "aur"
+            : active == pm::Manager::dnf
             ? "dnf"
-            : active == pm::Manager::flatpak ? "flatpak" : "pacman";
+            : active == pm::Manager::apt
+                  ? "apt"
+                  : active == pm::Manager::flatpak ? "flatpak" : "pacman";
     const std::string details =
         catalog.text("cache.details." + cacheManager);
     const std::string location =
@@ -4778,7 +5015,7 @@ struct PackageView::Impl {
                packagesActive ? palette.primaryContainer : palette.elevated,
                packagesActive ? palette.primary : palette.outline,
                palette.text, "packages.svg", "navigation:packages");
-    if (showPackagesClose && packageManager != pm::Manager::none && flatpakAvailable) {
+    if (showPackagesClose && sourceSwitcherAvailable()) {
       drawButton(rectangles, text, images, layout.packagesCloseButton, "",
                  palette.elevated, palette.outline, palette.text, "close.svg",
                  "navigation:packages-close");
@@ -5208,6 +5445,7 @@ struct PackageView::Impl {
       std::vector<render::TextItem> sourceText;
       std::vector<render::ImageItem> sourceImages;
       drawDropdown(layout, sourceRects, sourceText, sourceImages, palette);
+      drawSourceSubmenu(layout, sourceRects, sourceText, sourceImages, palette);
       applyVisualSettings(sourceRects);
       renderer.drawOverlay(width, height, sourceRects, sourceText, sourceImages);
     }
@@ -5288,9 +5526,10 @@ struct PackageView::Impl {
 };
 
 PackageView::PackageView(core::Window& window, render::Renderer& renderer,
-                         pm::Manager packageManager, bool flatpakAvailable)
+                         pm::Manager packageManager, bool flatpakAvailable,
+                         bool aurAvailable)
     : impl_(std::make_unique<Impl>(window, renderer, packageManager,
-                                   flatpakAvailable)) {}
+                                   flatpakAvailable, aurAvailable)) {}
 
 PackageView::~PackageView() = default;
 

@@ -8,7 +8,7 @@
 
 namespace pm {
 
-enum class Manager { none, pacman, dnf, flatpak };
+enum class Manager { none, pacman, aur, dnf, apt, flatpak };
 
 struct Package {
   std::string name;
@@ -26,6 +26,7 @@ Package getPackageDetails(Manager manager, const Package& package);
 
 Manager getPM(std::string_view distro, std::string_view idLike = {});
 bool isFlatpakAvailable();
+bool isAurAvailable();
 std::vector<Package> searchPackages(
     Manager manager, std::string_view query,
     const std::function<void(float)>& reportProgress = {});

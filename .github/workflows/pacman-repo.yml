@@ -53,11 +53,48 @@ jobs:
             createrepo_c /src/repo/rpm
           '
 
+      - name: Build the Debian package and APT repository
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src debian:stable bash -euo pipefail -c '
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              clang cmake make pkg-config fakeroot binutils file \
+              dpkg-dev apt-utils \
+              libglfw3-dev libfreetype-dev libfontconfig-dev libpng-dev \
+              librsvg2-dev libvulkan-dev glslang-tools
+            cmake -S . -B build/deb -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_INSTALL_PREFIX=/usr \
+              -DFLUX_NATIVE=OFF
+            cmake --build build/deb --parallel
+            mkdir -p packaging/deb /src/repo/deb
+            cpack -G DEB --config build/deb/CPackConfig.cmake -B packaging/deb
+            cp packaging/deb/*.deb /src/repo/deb/
+            cd /src/repo/deb
+            dpkg-scanpackages --multiversion . /dev/null > Packages
+            gzip -9c Packages > Packages.gz
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin=Flux \
+              -o "APT::FTPArchive::Release::Label=Flux packages" \
+              -o APT::FTPArchive::Release::Suite=stable \
+              -o APT::FTPArchive::Release::Codename=flux \
+              -o APT::FTPArchive::Release::Architectures=amd64 \
+              -o APT::FTPArchive::Release::Components=main \
+              release . > Release
+          '
+
       - name: Upload RPM package
         uses: actions/upload-artifact@v4
         with:
           name: flux-rpm-${{ github.sha }}
           path: packaging/rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload DEB package
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-deb-${{ github.sha }}
+          path: packaging/deb/*.deb
           if-no-files-found: error
           retention-days: 30
 

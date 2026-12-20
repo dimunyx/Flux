@@ -1,4 +1,4 @@
-#include "pm/pacman.hpp"
+#include "pm/pacman/pacman.hpp"
 
 #include <fcntl.h>
 #include <sys/types.h>

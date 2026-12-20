@@ -88,8 +88,26 @@ class ProgressTracker {
           std::tolower(static_cast<unsigned char>(character))));
     }
     if (lower.find("synchronizing package databases") != std::string::npos ||
-        lower.find("updating and loading repositories") != std::string::npos) {
+        lower.find("updating and loading repositories") != std::string::npos ||
+        lower.find("reading package lists") != std::string::npos) {
       return 0.02F;
+    }
+    // APT transactions: metadata parsing, then the dpkg steps below.
+    if (lower.find("building dependency tree") != std::string::npos) {
+      return 0.04F;
+    }
+    if (lower.find("reading state information") != std::string::npos) {
+      return 0.05F;
+    }
+    if (lower.find("calculating upgrade") != std::string::npos) {
+      return 0.06F;
+    }
+    if (lower.find("the following packages will be") != std::string::npos) {
+      return 0.07F;
+    }
+    if (lower.starts_with("get:") || lower.starts_with("hit:") ||
+        lower.starts_with("ign:")) {
+      return 0.11F;
     }
     if (lower.find("resolving dependencies") != std::string::npos) {
       return 0.05F;
@@ -122,7 +140,10 @@ class ProgressTracker {
            line.find("Removing") != std::string_view::npos ||
            line.find("Downgrading") != std::string_view::npos ||
            line.find("Reinstalling") != std::string_view::npos ||
-           line.find("Replacing") != std::string_view::npos;
+           line.find("Replacing") != std::string_view::npos ||
+           // APT/dpkg package steps.
+           line.find("Unpacking ") != std::string_view::npos ||
+           line.find("Setting up ") != std::string_view::npos;
   }
 
   void advanceTo(float next) {

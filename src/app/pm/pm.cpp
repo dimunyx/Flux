@@ -4,9 +4,11 @@
 #include <unistd.h>
 #include <unordered_set>
 
-#include "pm/dnf.hpp"
-#include "pm/flatpak.hpp"
-#include "pm/pacman.hpp"
+#include "pm/apt/apt.hpp"
+#include "pm/aur/aur.hpp"
+#include "pm/dnf/dnf.hpp"
+#include "pm/flatpak/flatpak.hpp"
+#include "pm/pacman/pacman.hpp"
 #include "pm.hpp"
 
 namespace pm {
@@ -31,6 +33,10 @@ bool isFlatpakAvailable() {
   return isExecutable("/usr/bin/flatpak");
 }
 
+bool isAurAvailable() {
+  return isAurHelperInstalled();
+}
+
 Manager getPM(std::string_view distro, std::string_view idLike) {
   if (distro == "arch") {
     return Manager::pacman;
@@ -49,6 +55,14 @@ Manager getPM(std::string_view distro, std::string_view idLike) {
       return Manager::dnf;
     }
   }
+  // Debian derivatives declare "debian" (and often "ubuntu") in ID_LIKE, so
+  // this also covers Mint, Pop!_OS, Kali, Raspbian and similar systems.
+  constexpr std::string_view aptDistros[] = {"debian", "ubuntu"};
+  for (const std::string_view supported : aptDistros) {
+    if (distro == supported || family.contains(std::string(supported))) {
+      return Manager::apt;
+    }
+  }
   return Manager::none;
 }
 
@@ -58,8 +72,12 @@ std::vector<Package> searchPackages(
   switch (manager) {
     case Manager::pacman:
       return withManager(searchPacman(query, reportProgress), manager);
+    case Manager::aur:
+      return withManager(searchAur(query, reportProgress), manager);
     case Manager::dnf:
       return withManager(searchDnf(query, reportProgress), manager);
+    case Manager::apt:
+      return withManager(searchApt(query, reportProgress), manager);
     case Manager::flatpak:
       return withManager(searchFlatpak(query, reportProgress), manager);
     case Manager::none:
@@ -73,8 +91,12 @@ std::vector<Package> listUpdates(
   switch (manager) {
     case Manager::pacman:
       return withManager(listPacmanUpdates(reportProgress), manager);
+    case Manager::aur:
+      return withManager(listAurUpdates(reportProgress), manager);
     case Manager::dnf:
       return withManager(listDnfUpdates(reportProgress), manager);
+    case Manager::apt:
+      return withManager(listAptUpdates(reportProgress), manager);
     case Manager::flatpak:
       return withManager(listFlatpakUpdates(reportProgress), manager);
     case Manager::none:
@@ -88,8 +110,12 @@ std::vector<Package> listInstalled(
   switch (manager) {
     case Manager::pacman:
       return withManager(listPacmanInstalled(reportProgress), manager);
+    case Manager::aur:
+      return withManager(listAurInstalled(reportProgress), manager);
     case Manager::dnf:
       return withManager(listDnfInstalled(reportProgress), manager);
+    case Manager::apt:
+      return withManager(listAptInstalled(reportProgress), manager);
     case Manager::flatpak:
       return withManager(listFlatpakInstalled(reportProgress), manager);
     case Manager::none:
@@ -105,8 +131,14 @@ void installPackage(Manager manager, std::string_view packageName,
     case Manager::pacman:
       installPacman(packageName, reportProgress);
       return;
+    case Manager::aur:
+      installAur(packageName, reportProgress);
+      return;
     case Manager::dnf:
       installDnf(packageName, reportProgress);
+      return;
+    case Manager::apt:
+      installApt(packageName, reportProgress);
       return;
     case Manager::flatpak:
       installFlatpak(packageName, repository, reportProgress);
@@ -123,8 +155,14 @@ void removePackage(Manager manager, std::string_view packageName,
     case Manager::pacman:
       removePacman(packageName, reportProgress);
       return;
+    case Manager::aur:
+      removeAur(packageName, reportProgress);
+      return;
     case Manager::dnf:
       removeDnf(packageName, reportProgress);
+      return;
+    case Manager::apt:
+      removeApt(packageName, reportProgress);
       return;
     case Manager::flatpak:
       removeFlatpak(packageName, reportProgress);
@@ -141,8 +179,14 @@ void clearPackageCache(Manager manager,
     case Manager::pacman:
       clearPacmanCache(reportProgress);
       return;
+    case Manager::aur:
+      clearAurCache(reportProgress);
+      return;
     case Manager::dnf:
       clearDnfCache(reportProgress);
+      return;
+    case Manager::apt:
+      clearAptCache(reportProgress);
       return;
     case Manager::flatpak:
       clearFlatpakCache(reportProgress);
@@ -160,8 +204,14 @@ void updateAllPackages(
     case Manager::pacman:
       updatePacmanPackages(reportProgress, expectedPackages);
       return;
+    case Manager::aur:
+      updateAurPackages(reportProgress, expectedPackages);
+      return;
     case Manager::dnf:
       updateDnfPackages(reportProgress, expectedPackages);
+      return;
+    case Manager::apt:
+      updateAptPackages(reportProgress, expectedPackages);
       return;
     case Manager::flatpak:
       updateFlatpakPackages(reportProgress, expectedPackages);
@@ -178,8 +228,14 @@ void updatePackage(Manager manager, std::string_view packageName,
     case Manager::pacman:
       updatePacmanPackage(packageName, reportProgress);
       return;
+    case Manager::aur:
+      updateAurPackage(packageName, reportProgress);
+      return;
     case Manager::dnf:
       updateDnfPackage(packageName, reportProgress);
+      return;
+    case Manager::apt:
+      updateAptPackage(packageName, reportProgress);
       return;
     case Manager::flatpak:
       updateFlatpakPackage(packageName, reportProgress);
@@ -194,8 +250,12 @@ Package getPackageDetails(Manager manager, const Package& package) {
   switch (manager) {
     case Manager::pacman:
       return getPacmanPackageDetails(package);
+    case Manager::aur:
+      return getAurPackageDetails(package);
     case Manager::dnf:
       return getDnfPackageDetails(package);
+    case Manager::apt:
+      return getAptPackageDetails(package);
     case Manager::flatpak:
       return getFlatpakPackageDetails(package);
     case Manager::none:

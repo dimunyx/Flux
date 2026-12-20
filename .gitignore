@@ -4,5 +4,7 @@
 /repo/
 /packaging/rpm/*.rpm
 /packaging/rpm/_CPack_Packages/
+/packaging/deb/*.deb
+/packaging/deb/_CPack_Packages/
 AGENTS.md
 dump-project.sh
