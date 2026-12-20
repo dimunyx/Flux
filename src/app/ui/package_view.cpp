@@ -1523,6 +1523,7 @@ struct PackageView::Impl {
   bool packageInfoOpen = false;
   bool cacheClearTask = false;
   bool updateTask = false;
+  bool systemUpdateRows = false;
   ViewMode pendingView = ViewMode::packages;
   bool mouseWasDown = false;
   bool rightMouseWasDown = false;
@@ -2987,6 +2988,7 @@ struct PackageView::Impl {
     if (view == ViewMode::updates) {
       updateTask = true;
       cacheClearTask = false;
+      systemUpdateRows = false;
       activeActionPackage = packageId;
       status = catalog.format("status.updatingPackage", {{"package", packageLabel}});
       actionProgress.store(0.0F, std::memory_order_relaxed);
@@ -3040,6 +3042,7 @@ struct PackageView::Impl {
     }
     updateTask = true;
     cacheClearTask = false;
+    systemUpdateRows = view == ViewMode::updates;
     activeActionPackage.clear();
     const pm::Manager manager = activeManager();
     const std::string managerName = managerDisplayName(manager);
@@ -3113,6 +3116,7 @@ struct PackageView::Impl {
     const bool wasSystemUpdate = updateTask;
     cacheClearTask = false;
     updateTask = false;
+    systemUpdateRows = false;
     activeActionPackage.clear();
     try {
       actionTask.get();
@@ -5726,6 +5730,19 @@ struct PackageView::Impl {
                      palette.primary, 3.0F);
     }
 
+    const bool systemUpdatingRows =
+        systemUpdateRows && updateTask && !cacheClearTask &&
+        actionTask.valid() && activeActionPackage.empty() &&
+        view == ViewMode::updates && !packages.empty();
+    // The global tracker reserves the first ~12% for metadata refresh and
+    // stops at ~99% until the transaction finishes, so map its transaction
+    // span onto the visible rows.
+    const float systemUpdateProgress = std::clamp(
+        (std::clamp(actionProgress.load(std::memory_order_relaxed), 0.0F,
+                    1.0F) -
+         0.12F) /
+            0.86F,
+        0.0F, 1.0F);
     const std::size_t first =
         std::min(static_cast<std::size_t>(std::floor(scrollPosition)), packages.size());
     const float fractionalScroll =
@@ -5782,6 +5799,14 @@ struct PackageView::Impl {
       const bool actionInProgress =
           actionTask.valid() && !cacheClearTask &&
           package.name == activeActionPackage;
+      const float systemRowProgress =
+          systemUpdatingRows
+              ? std::clamp(
+                    systemUpdateProgress *
+                            static_cast<float>(packages.size()) -
+                        static_cast<float>(first + row),
+                    0.0F, 1.0F)
+              : 0.0F;
 
       const Bounds helpButton{
           layout.helpButtonX,
@@ -5795,9 +5820,11 @@ struct PackageView::Impl {
       drawButton(packageRectangles, packageText, packageImages, helpButton, "",
                  palette.elevated, palette.outline, palette.text, "help.svg",
                  "package-help:" + package.name);
-      if (actionInProgress) {
-        const float progress = std::clamp(
-            actionProgress.load(std::memory_order_relaxed), 0.0F, 1.0F);
+      if (actionInProgress || systemUpdatingRows) {
+        const float progress =
+            actionInProgress ? std::clamp(
+                actionProgress.load(std::memory_order_relaxed), 0.0F, 1.0F)
+                             : systemRowProgress;
         const float radius = std::min(12.0F, actionButton.height * 0.5F);
         addRoundedRect(packageRectangles, actionButton, palette.outline, radius);
         addRoundedRect(packageRectangles,
