@@ -5470,7 +5470,6 @@ struct PackageView::Impl {
     const Palette& palette = currentPalette();
     if (settingsOpen || settingsTransition > 0.005F) {
       drawMainScene(width, height, layout, palette);
-      renderer.blurCurrentFramebuffer(width, height, settingsTransition);
 
       std::vector<render::RectItem> rectangles;
       std::vector<render::TextItem> text;

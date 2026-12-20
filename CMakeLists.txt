@@ -68,8 +68,7 @@ set(FLUX_SHADER_HEADERS)
 foreach(FLUX_SHADER
     text.vert text.frag
     image.vert image.frag
-    rect.vert rect.frag
-    blur.vert blur.frag)
+    rect.vert rect.frag)
   string(REPLACE "." "_" FLUX_SHADER_NAME "${FLUX_SHADER}")
   set(FLUX_SHADER_SOURCE
       "${CMAKE_CURRENT_SOURCE_DIR}/src/app/render/shaders/${FLUX_SHADER}")

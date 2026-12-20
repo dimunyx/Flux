@@ -15,8 +15,6 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
 
-#include "flux_shader_blur_frag.hpp"
-#include "flux_shader_blur_vert.hpp"
 #include "flux_shader_image_frag.hpp"
 #include "flux_shader_image_vert.hpp"
 #include "flux_shader_rect_frag.hpp"
@@ -96,18 +94,9 @@ struct RectanglePush {
   float opacity = 0.0F;
 };
 
-struct BlurPush {
-  float viewportX = 0.0F;
-  float viewportY = 0.0F;
-  float texelSizeX = 0.0F;
-  float texelSizeY = 0.0F;
-  float amount = 0.0F;
-};
-
 static_assert(sizeof(TextPush) == 24);
 static_assert(sizeof(ImagePush) == 32);
 static_assert(sizeof(RectanglePush) == 36);
-static_assert(sizeof(BlurPush) == 20);
 
 float srgbToLinear(float value) {
   if (value <= 0.04045F) {
@@ -235,12 +224,6 @@ struct Renderer::Impl {
   VkImageView sceneView = VK_NULL_HANDLE;
   VkImageLayout sceneLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-  VkImage blurImage = VK_NULL_HANDLE;
-  VkDeviceMemory blurMemory = VK_NULL_HANDLE;
-  VkImageView blurView = VK_NULL_HANDLE;
-  VkImageLayout blurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  VkDescriptorSet blurDescriptor = VK_NULL_HANDLE;
-
   VkCommandPool commandPool = VK_NULL_HANDLE;
   VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
   VkCommandPool uploadPool = VK_NULL_HANDLE;
@@ -258,7 +241,6 @@ struct Renderer::Impl {
   VkPipeline textPipeline = VK_NULL_HANDLE;
   VkPipeline imagePipeline = VK_NULL_HANDLE;
   VkPipeline rectanglePipeline = VK_NULL_HANDLE;
-  VkPipeline blurPipeline = VK_NULL_HANDLE;
 
   VkBuffer vertexBuffer = VK_NULL_HANDLE;
   VkDeviceMemory vertexBufferMemory = VK_NULL_HANDLE;
@@ -853,10 +835,6 @@ struct Renderer::Impl {
         flux_shader_rect_vert, sizeof(flux_shader_rect_vert),
         flux_shader_rect_frag, sizeof(flux_shader_rect_frag), true,
         VK_BLEND_FACTOR_SRC_ALPHA);
-    blurPipeline = createGraphicsPipeline(
-        flux_shader_blur_vert, sizeof(flux_shader_blur_vert),
-        flux_shader_blur_frag, sizeof(flux_shader_blur_frag), false,
-        VK_BLEND_FACTOR_ONE);
   }
 
   void createInitialVertexBuffer() {
@@ -1306,21 +1284,8 @@ struct Renderer::Impl {
         vkFreeMemory(device, sceneMemory, nullptr);
         sceneMemory = VK_NULL_HANDLE;
       }
-      if (blurView != VK_NULL_HANDLE) {
-        vkDestroyImageView(device, blurView, nullptr);
-        blurView = VK_NULL_HANDLE;
-      }
-      if (blurImage != VK_NULL_HANDLE) {
-        vkDestroyImage(device, blurImage, nullptr);
-        blurImage = VK_NULL_HANDLE;
-      }
-      if (blurMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, blurMemory, nullptr);
-        blurMemory = VK_NULL_HANDLE;
-      }
     }
     sceneLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    blurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     swapchainWidth = 0;
     swapchainHeight = 0;
     swapchainOutOfDate = false;
@@ -1414,17 +1379,6 @@ struct Renderer::Impl {
                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         sceneImage, sceneMemory, sceneView);
     sceneLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-    createImageResource(width, height, swapchainFormat,
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                            VK_IMAGE_USAGE_SAMPLED_BIT,
-                        blurImage, blurMemory, blurView);
-    blurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (blurDescriptor == VK_NULL_HANDLE) {
-      blurDescriptor = allocateTextureDescriptor(blurView);
-    } else {
-      writeTextureDescriptor(blurDescriptor, blurView);
-    }
 
     swapchainWidth = width;
     swapchainHeight = height;
@@ -1760,84 +1714,6 @@ struct Renderer::Impl {
     endRenderPass();
   }
 
-  void blurScene(int width, int height, float amount) {
-    if (width <= 0 || height <= 0 || amount <= 0.0F || !frameActive ||
-        blurImage == VK_NULL_HANDLE) {
-      return;
-    }
-    // The scene is currently a color attachment. Copy it into the blur
-    // texture, then blend a blurred fullscreen quad back over the scene.
-    if (sceneLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-      beginImageBarrier(
-          commandBuffer, sceneImage, sceneLayout,
-          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
-          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-          VK_ACCESS_TRANSFER_READ_BIT);
-      sceneLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    }
-
-    VkPipelineStageFlags blurSourceStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-    VkAccessFlags blurSourceAccess = 0;
-    if (blurLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-      blurSourceStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-      blurSourceAccess = VK_ACCESS_SHADER_READ_BIT;
-    }
-    beginImageBarrier(commandBuffer, blurImage, blurLayout,
-                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                      VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, blurSourceStage,
-                      blurSourceAccess, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                      VK_ACCESS_TRANSFER_WRITE_BIT);
-    blurLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-
-    VkImageCopy copy{};
-    copy.srcSubresource = {
-        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-        .mipLevel = 0,
-        .baseArrayLayer = 0,
-        .layerCount = 1,
-    };
-    copy.dstSubresource = copy.srcSubresource;
-    copy.extent = {static_cast<uint32_t>(frameWidth),
-                   static_cast<uint32_t>(frameHeight), 1U};
-    vkCmdCopyImage(commandBuffer, sceneImage,
-                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, blurImage,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    beginImageBarrier(
-        commandBuffer, blurImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
-        1, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    blurLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    beginRenderPass(false, nullptr);
-    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      blurPipeline);
-    const VkDescriptorSet descriptor = blurDescriptor;
-    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            pipelineLayout, 0, 1, &descriptor, 0, nullptr);
-    const BlurPush push{
-        .viewportX = static_cast<float>(frameWidth),
-        .viewportY = static_cast<float>(frameHeight),
-        .texelSizeX = 1.0F / static_cast<float>(frameWidth),
-        .texelSizeY = 1.0F / static_cast<float>(frameHeight),
-        .amount = std::clamp(amount, 0.0F, 1.0F),
-    };
-    vkCmdPushConstants(commandBuffer, pipelineLayout,
-                       VK_SHADER_STAGE_VERTEX_BIT |
-                           VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof(push), &push);
-    const float widthF = static_cast<float>(frameWidth);
-    const float heightF = static_cast<float>(frameHeight);
-    const std::array<float, 24> vertices{
-        0.0F,   0.0F,    0.0F, 0.0F, 0.0F,   heightF, 0.0F, 1.0F,
-        widthF, heightF, 1.0F, 1.0F, 0.0F,   0.0F,    0.0F, 0.0F,
-        widthF, heightF, 1.0F, 1.0F, widthF, 0.0F,    1.0F, 0.0F,
-    };
-    drawQuad(appendQuad(vertices));
-    endRenderPass();
-  }
-
   void presentFrame() {
     if (!frameActive) {
       return;
@@ -1991,7 +1867,8 @@ struct Renderer::Impl {
 
   Character rasterizeCharacter(char32_t codepoint) {
     FT_ULong loadedCodepoint = static_cast<FT_ULong>(codepoint);
-    constexpr FT_Int32 loadFlags = FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT;
+    constexpr FT_Int32 loadFlags =
+        FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL | FT_LOAD_NO_BITMAP;
     if (FT_Load_Char(face, loadedCodepoint, loadFlags) != 0) {
       loadedCodepoint = static_cast<FT_ULong>(U'?');
       if (FT_Load_Char(face, loadedCodepoint, loadFlags) != 0) {
@@ -2110,9 +1987,12 @@ struct Renderer::Impl {
       }
 
       constexpr double kMaximumRasterExtent = 512.0;
-      const double rasterFactor =
-          std::min(1.0, kMaximumRasterExtent /
-                            std::max(intrinsicWidth, intrinsicHeight));
+      // Rasterize small SVGs at a higher resolution than their nominal size
+      // so downscaled icons and the empty-state illustration stay sharp.
+      const double intrinsicExtent = std::max(intrinsicWidth, intrinsicHeight);
+      const double rasterExtent =
+          std::min(kMaximumRasterExtent, std::max(256.0, intrinsicExtent));
+      const double rasterFactor = rasterExtent / intrinsicExtent;
       imageWidth = std::max(
           1, static_cast<int>(std::ceil(intrinsicWidth * rasterFactor)));
       imageHeight = std::max(
@@ -2434,15 +2314,6 @@ struct Renderer::Impl {
         vkDestroyPipeline(device, rectanglePipeline, nullptr);
         rectanglePipeline = VK_NULL_HANDLE;
       }
-      if (blurPipeline != VK_NULL_HANDLE) {
-        vkDestroyPipeline(device, blurPipeline, nullptr);
-        blurPipeline = VK_NULL_HANDLE;
-      }
-      if (blurDescriptor != VK_NULL_HANDLE &&
-          descriptorPool != VK_NULL_HANDLE) {
-        vkFreeDescriptorSets(device, descriptorPool, 1, &blurDescriptor);
-        blurDescriptor = VK_NULL_HANDLE;
-      }
       if (descriptorPool != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(device, descriptorPool, nullptr);
         descriptorPool = VK_NULL_HANDLE;
@@ -2578,11 +2449,6 @@ void Renderer::drawClipped(int width, int height, const ClipRect &clip,
                  static_cast<uint32_t>(bottom - top)},
   };
   impl_->drawOverlayItems(width, height, rectangles, text, images, &scissor);
-}
-
-void Renderer::blurCurrentFramebuffer(int width, int height,
-                                      float amount) const {
-  impl_->blurScene(width, height, amount);
 }
 
 void Renderer::drawOverlay(int width, int height,

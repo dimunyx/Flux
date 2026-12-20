@@ -82,7 +82,6 @@ class Renderer {
                    std::span<const RectItem> rectangles,
                    std::span<const TextItem> text,
                    std::span<const ImageItem> images = {}) const;
-  void blurCurrentFramebuffer(int width, int height, float amount) const;
   void drawOverlay(int width, int height, std::span<const RectItem> rectangles,
                    std::span<const TextItem> text,
                    std::span<const ImageItem> images = {}) const;

@@ -27,8 +27,10 @@ void main() {
   vec2 corner = abs(localPosition - halfSize) - (halfSize - vec2(radius));
   float signedDistance = length(max(corner, vec2(0.0))) +
                          min(max(corner.x, corner.y), 0.0) - radius;
-  float edgeWidth = max(fwidth(signedDistance), 0.5);
-  float alpha = 1.0 - smoothstep(-edgeWidth, edgeWidth, signedDistance);
+  // Exact single-pixel coverage ramp: rounded corners stay crisp instead of
+  // turning into a soft, blurry fringe.
+  float aa = max(fwidth(signedDistance), 0.0001);
+  float alpha = clamp(0.5 - signedDistance / aa, 0.0, 1.0);
   vec3 linearColor = srgbToLinear(vec3(push.colorR, push.colorG, push.colorB));
   fragmentColor = vec4(linearColor, alpha * push.opacity);
 }
