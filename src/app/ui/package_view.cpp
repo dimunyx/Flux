@@ -2478,27 +2478,36 @@ struct PackageView::Impl {
     }
   }
 
+  void openPackageDetails(std::size_t packageIndex) {
+    if (packageIndex >= packages.size()) {
+      return;
+    }
+    const pm::Package package = packages[packageIndex];
+    pm::Package details = package;
+    try {
+      const pm::Manager m = package.manager != pm::Manager::none
+                                ? package.manager
+                                : activeManager();
+      details = pm::getPackageDetails(m, package);
+      details.manager = m;
+    } catch (...) {
+      // keep basic info if details lookup fails
+    }
+    infoPackage = details;
+    infoScrollOffset = 0.0F;
+    packageInfoOpen = true;
+    searchFocused = false;
+  }
+
   void runContextAction(ContextAction action) {
     if (contextMenu.packageIndex >= packages.size()) {
       return;
     }
     const pm::Package package = packages[contextMenu.packageIndex];
     switch (action) {
-      case ContextAction::details: {
-        pm::Package details = package;
-        try {
-          const pm::Manager m = package.manager != pm::Manager::none ? package.manager : activeManager();
-          details = pm::getPackageDetails(m, package);
-          details.manager = m;
-        } catch (...) {
-          // keep basic info if details lookup fails
-        }
-        infoPackage = details;
-        infoScrollOffset = 0.0F;
-        packageInfoOpen = true;
-        searchFocused = false;
+      case ContextAction::details:
+        openPackageDetails(contextMenu.packageIndex);
         break;
-      }
       case ContextAction::install:
       case ContextAction::remove:
       case ContextAction::update:
@@ -3555,10 +3564,7 @@ struct PackageView::Impl {
       if (contains(helpButton, cursorX, cursorY)) {
         triggerButtonPress(helpButton,
                            "package-help:" + packages[packageIndex].name);
-        infoPackage = packages[packageIndex];
-        infoScrollOffset = 0.0F;
-        packageInfoOpen = true;
-        searchFocused = false;
+        openPackageDetails(packageIndex);
         return;
       }
       if (contains(actionButton, cursorX, cursorY)) {
