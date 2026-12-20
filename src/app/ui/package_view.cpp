@@ -1609,6 +1609,12 @@ struct PackageView::Impl {
   std::atomic<float> actionProgress{0.0F};
   std::future<std::vector<pm::Package>> searchTask;
   std::future<void> actionTask;
+  struct PendingPackageDetails {
+    std::uint64_t requestId = 0;
+    std::future<pm::Package> future;
+  };
+  std::uint64_t detailsRequestId = 0;
+  std::vector<PendingPackageDetails> detailsTasks;
 
   Impl(core::Window& owner, render::Renderer& rendererRef,
        pm::Manager selectedManager, bool flatpakEnabled, bool aurEnabled)
@@ -2896,20 +2902,50 @@ struct PackageView::Impl {
       return;
     }
     const pm::Package package = packages[packageIndex];
-    pm::Package details = package;
-    try {
-      const pm::Manager m = package.manager != pm::Manager::none
-                                ? package.manager
-                                : activeManager();
-      details = pm::getPackageDetails(m, package);
-      details.manager = m;
-    } catch (...) {
-      // keep basic info if details lookup fails
-    }
-    infoPackage = details;
+    const pm::Manager manager =
+        package.manager != pm::Manager::none ? package.manager : activeManager();
+    infoPackage = package;
+    infoPackage.manager = manager;
     infoScrollOffset = 0.0F;
     packageInfoOpen = true;
     searchFocused = false;
+    const std::uint64_t requestId = ++detailsRequestId;
+    if (manager == pm::Manager::none) {
+      return;
+    }
+    detailsTasks.push_back(
+        {requestId,
+         std::async(std::launch::async, [manager, package]() -> pm::Package {
+           try {
+             pm::Package details = pm::getPackageDetails(manager, package);
+             details.manager = manager;
+             return details;
+           } catch (...) {
+             pm::Package fallback = package;
+             fallback.manager = manager;
+             return fallback;
+           }
+         })});
+  }
+
+  void updatePackageDetails() {
+    for (auto iterator = detailsTasks.begin();
+         iterator != detailsTasks.end();) {
+      if (iterator->future.valid() &&
+          iterator->future.wait_for(std::chrono::seconds(0)) ==
+              std::future_status::ready) {
+        try {
+          pm::Package details = iterator->future.get();
+          if (packageInfoOpen && iterator->requestId == detailsRequestId) {
+            infoPackage = std::move(details);
+          }
+        } catch (...) {
+        }
+        iterator = detailsTasks.erase(iterator);
+      } else {
+        ++iterator;
+      }
+    }
   }
 
   void runContextAction(ContextAction action) {
@@ -4044,6 +4080,7 @@ struct PackageView::Impl {
   void update(int framebufferWidth, int framebufferHeight) {
     updateSearch();
     updateAction();
+    updatePackageDetails();
     if (framebufferWidth > 0 && framebufferHeight > 0 && !packages.empty()) {
       const Layout layout = makeLayout(framebufferWidth, framebufferHeight,
                                        renderer, settings.compactList);
